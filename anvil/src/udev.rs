@@ -636,8 +636,6 @@ struct SurfaceData {
     >,
     disable_direct_scanout: bool,
     #[cfg(feature = "debug")]
-    fps: fps_ticker::Fps,
-    #[cfg(feature = "debug")]
     fps_element: Option<FpsElement<MultiTexture>>,
     dmabuf_feedback: Option<SurfaceDmabufFeedback>,
     last_presentation_time: Option<Time<Monotonic>>,
@@ -1056,8 +1054,6 @@ impl AnvilState<UdevData> {
                 global: Some(global),
                 drm_output,
                 disable_direct_scanout,
-                #[cfg(feature = "debug")]
-                fps: fps_ticker::Fps::default(),
                 #[cfg(feature = "debug")]
                 fps_element,
                 dmabuf_feedback,
@@ -1632,9 +1628,8 @@ fn render_surface<'a>(
 
     #[cfg(feature = "debug")]
     if let Some(element) = surface.fps_element.as_mut() {
-        element.update_fps(surface.fps.avg().round() as u32);
-        surface.fps.tick();
         custom_elements.push(CustomRenderElements::Fps(element.clone()));
+        element.tick();
     }
 
     let (elements, clear_color) =
