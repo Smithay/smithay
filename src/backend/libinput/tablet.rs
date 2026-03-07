@@ -5,7 +5,7 @@ use crate::backend::input::{
 
 use input as libinput;
 use input::event;
-use input::event::{EventTrait, tablet_tool};
+use input::event::{EventTrait, tablet_pad, tablet_tool};
 
 use super::LibinputInputBackend;
 
@@ -26,6 +26,36 @@ where
     }
 
     fn device(&self) -> libinput::Device {
+        event::EventTrait::device(self)
+    }
+}
+
+impl backend::Event<LibinputInputBackend> for tablet_pad::TabletPadButtonEvent {
+    fn time(&self) -> InputTime {
+        InputTime::from_micros(tablet_pad::TabletPadEventTrait::time_usec(self))
+    }
+
+    fn device(&self) -> <LibinputInputBackend as backend::InputBackend>::Device {
+        event::EventTrait::device(self)
+    }
+}
+
+impl backend::Event<LibinputInputBackend> for tablet_pad::TabletPadRingEvent {
+    fn time(&self) -> InputTime {
+        InputTime::from_micros(tablet_pad::TabletPadEventTrait::time_usec(self))
+    }
+
+    fn device(&self) -> <LibinputInputBackend as backend::InputBackend>::Device {
+        event::EventTrait::device(self)
+    }
+}
+
+impl backend::Event<LibinputInputBackend> for tablet_pad::TabletPadStripEvent {
+    fn time(&self) -> InputTime {
+        InputTime::from_micros(tablet_pad::TabletPadEventTrait::time_usec(self))
+    }
+
+    fn device(&self) -> <LibinputInputBackend as backend::InputBackend>::Device {
         event::EventTrait::device(self)
     }
 }
@@ -191,5 +221,72 @@ impl backend::TabletToolButtonEvent<LibinputInputBackend> for tablet_tool::Table
 
     fn button_state(&self) -> backend::ButtonState {
         tablet_tool::TabletToolButtonEvent::button_state(self).into()
+    }
+}
+
+impl<E: tablet_pad::TabletPadEventTrait> backend::TabletPadEvent for E {
+    fn mode(&self) -> u32 {
+        tablet_pad::TabletPadEventTrait::mode(self)
+    }
+}
+
+impl backend::TabletPadButtonEvent<LibinputInputBackend> for tablet_pad::TabletPadButtonEvent {
+    fn button(&self) -> u32 {
+        tablet_pad::TabletPadButtonEvent::button_number(self)
+    }
+
+    fn button_state(&self) -> backend::ButtonState {
+        tablet_pad::TabletPadButtonEvent::button_state(self).into()
+    }
+}
+
+impl From<tablet_pad::RingAxisSource> for backend::TabletPadRingSource {
+    fn from(source: tablet_pad::RingAxisSource) -> Self {
+        match source {
+            tablet_pad::RingAxisSource::Finger => Self::Finger,
+            tablet_pad::RingAxisSource::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<tablet_pad::StripAxisSource> for backend::TabletPadStripSource {
+    fn from(source: tablet_pad::StripAxisSource) -> Self {
+        match source {
+            tablet_pad::StripAxisSource::Finger => Self::Finger,
+            tablet_pad::StripAxisSource::Unknown => Self::Unknown,
+        }
+    }
+}
+
+fn pad_axis_position(position: f64) -> Option<f64> {
+    // libinput reports `-1` as None
+    (position >= 0.0).then_some(position)
+}
+
+impl backend::TabletPadRingEvent<LibinputInputBackend> for tablet_pad::TabletPadRingEvent {
+    fn number(&self) -> u32 {
+        tablet_pad::TabletPadRingEvent::number(self)
+    }
+
+    fn position(&self) -> Option<f64> {
+        pad_axis_position(tablet_pad::TabletPadRingEvent::position(self))
+    }
+
+    fn source(&self) -> backend::TabletPadRingSource {
+        tablet_pad::TabletPadRingEvent::source(self).into()
+    }
+}
+
+impl backend::TabletPadStripEvent<LibinputInputBackend> for tablet_pad::TabletPadStripEvent {
+    fn number(&self) -> u32 {
+        tablet_pad::TabletPadStripEvent::number(self)
+    }
+
+    fn position(&self) -> Option<f64> {
+        pad_axis_position(tablet_pad::TabletPadStripEvent::position(self))
+    }
+
+    fn source(&self) -> backend::TabletPadStripSource {
+        tablet_pad::TabletPadStripEvent::source(self).into()
     }
 }
