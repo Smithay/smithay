@@ -124,7 +124,7 @@
 //! impl TabletSeatHandler for State {
 //!     type ToolFocus = Target;
 //!
-//!     fn tablet_tool_image(&mut self, tool: &TabletToolHandle<Self>, image: CursorImageStatus) {
+//!     fn tablet_tool_image(&mut self, seat: &Seat<Self>, tool: &TabletToolHandle<Self>, image: CursorImageStatus) {
 //!         // handle new image for the given tool.
 //!     }
 //! }
@@ -320,7 +320,13 @@ pub trait TabletSeatHandler: SeatHandler + Sized {
     type ToolFocus: TabletToolTarget<Self> + PartialEq + Clone + 'static;
 
     /// Callback that will be notified whenever a client requests to set a custom tool image.
-    fn tablet_tool_image(&mut self, tool: &TabletToolHandle<Self>, image: CursorImageStatus) {
+    fn tablet_tool_image(
+        &mut self,
+        seat: &Seat<Self>,
+        tool: &TabletToolHandle<Self>,
+        image: CursorImageStatus,
+    ) {
+        let _ = seat;
         let _ = tool;
         let _ = image;
     }
