@@ -2565,7 +2565,9 @@ impl GlesFrame<'_, '_> {
             self.renderer.gl.Disable(ffi::BLEND);
         }
 
-        if let GlesTargetInternal::Texture { sync_lock, .. } = &mut self.target.0 {
+        if let GlesTargetInternal::Texture { sync_lock, .. } = &mut self.target.0
+            && self.renderer.capabilities.contains(&Capability::Fencing)
+        {
             sync_lock.update_write(&self.renderer.gl);
         }
 
