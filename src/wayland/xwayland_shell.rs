@@ -361,15 +361,21 @@ fn serial_commit_hook<D: XWaylandShellHandler + XwmHandler + SeatHandler + 'stat
                     }
                 } else {
                     // this is necessary for the atom-handler to look up the matching surface
-                    XWaylandShellHandler::xwayland_shell_state(state)
+                    let previous = XWaylandShellHandler::xwayland_shell_state(state)
                         .by_serial
                         .insert(serial, surface.clone());
 
-                    compositor::add_destruction_hook::<D, _>(surface, move |state, _| {
-                        XWaylandShellHandler::xwayland_shell_state(state)
-                            .by_serial
-                            .remove(&serial);
-                    });
+                    // The pending serial is never cleared, so this runs on every commit of the
+                    // surface: only add the destruction hook the first time. The hook only removes
+                    // the entry while it still belongs to this surface, as a serial can be reused.
+                    if previous.as_ref() != Some(surface) {
+                        compositor::add_destruction_hook::<D, _>(surface, move |state, surface| {
+                            let by_serial = &mut XWaylandShellHandler::xwayland_shell_state(state).by_serial;
+                            if by_serial.get(&serial) == Some(surface) {
+                                by_serial.remove(&serial);
+                            }
+                        });
+                    }
                 }
             }
         }
