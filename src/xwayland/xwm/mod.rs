@@ -1145,6 +1145,28 @@ impl X11Wm {
         Ok(wm)
     }
 
+    /// Allow Xwayland to terminate when no clients other than this XWM remain.
+    ///
+    /// This uses the XFixes 6 `SetClientDisconnectMode` request to mark the XWM
+    /// connection as terminatable, so it is not counted when Xwayland decides
+    /// whether it can shut down. Smithay starts Xwayland with `-terminate`, so
+    /// the server exits after its shutdown grace period once no other clients
+    /// remain.
+    ///
+    /// The compositor must be prepared to recreate Xwayland and the XWM after
+    /// the server exits. This returns an error if XFixes 6 is unavailable or the
+    /// request fails.
+    pub fn allow_idle_termination(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let version = self.conn.xfixes_query_version(6, 0)?.reply()?;
+        if version.major_version < 6 {
+            return Err(ConnectionError::UnsupportedExtension.into());
+        }
+        self.conn
+            .xfixes_set_client_disconnect_mode(x11rb::protocol::xfixes::ClientDisconnectFlags::TERMINATE)?
+            .check()?;
+        Ok(())
+    }
+
     /// Id of this X11 WM
     pub fn id(&self) -> XwmId {
         self.id
