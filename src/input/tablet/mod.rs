@@ -27,7 +27,7 @@
 //! #             GestureHoldBeginEvent, GestureHoldEndEvent},
 //! #   keyboard::{KeyboardTarget, KeysymHandle, ModifiersState},
 //! #   touch::{DownEvent, UpEvent, MotionEvent as TouchMotionEvent, ShapeEvent, OrientationEvent, TouchTarget, FrameMarker},
-//! #   tablet::{Tablet, tool::{self, TabletToolTarget}},
+//! #   tablet::{Tablet, tool::{self, TabletToolHandle, TabletToolTarget}},
 //! # };
 //! # use smithay::utils::{IsAlive, Serial};
 //!
@@ -123,7 +123,7 @@
 //! impl TabletSeatHandler for State {
 //!     type ToolFocus = Target;
 //!
-//!     fn tablet_tool_image(&mut self, tool: &TabletToolDescriptor, image: CursorImageStatus) {
+//!     fn tablet_tool_image(&mut self, seat: &Seat<Self>, tool: &TabletToolHandle<Self>, image: CursorImageStatus) {
 //!         // handle new image for the given tool.
 //!     }
 //! }
@@ -309,7 +309,7 @@ pub trait TabletSeatTrait<D: TabletSeatHandler> {
 impl<D: SeatHandler + TabletSeatHandler + 'static> TabletSeatTrait<D> for Seat<D> {
     fn tablet_seat(&self) -> TabletSeat<D> {
         let user_data = self.user_data();
-        user_data.get_or_insert(TabletSeat::default).clone()
+        user_data.get_or_insert_threadsafe(TabletSeat::default).clone()
     }
 }
 
@@ -319,7 +319,13 @@ pub trait TabletSeatHandler: SeatHandler + Sized {
     type ToolFocus: TabletToolTarget<Self> + PartialEq + Clone + 'static;
 
     /// Callback that will be notified whenever a client requests to set a custom tool image.
-    fn tablet_tool_image(&mut self, tool: &TabletToolDescriptor, image: CursorImageStatus) {
+    fn tablet_tool_image(
+        &mut self,
+        seat: &Seat<Self>,
+        tool: &TabletToolHandle<Self>,
+        image: CursorImageStatus,
+    ) {
+        let _ = seat;
         let _ = tool;
         let _ = image;
     }
