@@ -1420,6 +1420,7 @@ impl X11Wm {
                 .set_selection_owner(x11rb::NONE, selection.atom, selection.timestamp)?;
         }
 
+        self.conn.flush()?;
         Ok(())
     }
 
