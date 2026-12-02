@@ -11,13 +11,13 @@ jobs:
         runs-on: ubuntu-24.04
         steps:
             - name: Checkout sources
-              uses: actions/checkout@v3
+              uses: actions/checkout@v7
             - name: Rust toolchain
               uses: dtolnay/rust-toolchain@stable
               with:
                   components: rustfmt
             - name: Cargo cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry
@@ -30,7 +30,7 @@ jobs:
         runs-on: ubuntu-24.04
         steps:
             - name: Checkout sources
-              uses: actions/checkout@v3
+              uses: actions/checkout@v7
             - name: Rust toolchain
               uses: dtolnay/rust-toolchain@stable
               with:
@@ -39,7 +39,7 @@ jobs:
               id: date
               run: echo "::set-output name=date::$(date +'%Y-%m-%d')"
             - name: Cargo registry cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -51,7 +51,7 @@ jobs:
               id: cargocacheversion
               run: echo "::set-output name=version::$(cargo search 'cargo-cache' --limit 1 | head -n 1 | cut -d ' ' -f 3 | cut -d '"' -f 2)"
             - name: Cargo binaries cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/bin/cargo-cache
@@ -83,14 +83,14 @@ jobs:
 
         steps:
             - name: Checkout sources
-              uses: actions/checkout@v3
+              uses: actions/checkout@v7
             - name: Rust toolchain
               uses: dtolnay/rust-toolchain@1.88
             - name: Get date for registry cache
               id: date
               run: echo "::set-output name=date::$(date +'%Y-%m-%d')"
             - name: Cargo registry cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -113,14 +113,14 @@ jobs:
 
         steps:
             - name: Checkout sources
-              uses: actions/checkout@v3
+              uses: actions/checkout@v7
             - name: Rust toolchain
               uses: dtolnay/rust-toolchain@nightly
             - name: Get date for registry cache
               id: date
               run: echo "::set-output name=date::$(date +'%Y-%m-%d')"
             - name: Cargo registry cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -148,13 +148,13 @@ jobs:
 
         steps:
             - name: Checkout sources
-              uses: actions/checkout@v3
+              uses: actions/checkout@v7
 
             - name: Get date for registry cache
               id: date
               run: echo "::set-output name=date::$(date +'%Y-%m-%d')"
             - name: Cargo registry cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -188,13 +188,13 @@ jobs:
 
         steps:
             - name: Checkout sources
-              uses: actions/checkout@v3
+              uses: actions/checkout@v7
 
             - name: Get date for registry cache
               id: date
               run: echo "::set-output name=date::$(date +'%Y-%m-%d')"
             - name: Cargo registry cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -225,13 +225,13 @@ jobs:
 
         steps:
             - name: Checkout sources
-              uses: actions/checkout@v3
+              uses: actions/checkout@v7
 
             - name: Get date for registry cache
               id: date
               run: echo "::set-output name=date::$(date +'%Y-%m-%d')"
             - name: Cargo registry cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -262,13 +262,13 @@ jobs:
 
         steps:
             - name: Checkout sources
-              uses: actions/checkout@v3
+              uses: actions/checkout@v7
 
             - name: Get date for registry cache
               id: date
               run: echo "::set-output name=date::$(date +'%Y-%m-%d')"
             - name: Cargo registry cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -322,13 +322,13 @@ jobs:
 
         steps:
             - name: Checkout sources
-              uses: actions/checkout@v3
+              uses: actions/checkout@v7
 
             - name: Get date for registry cache
               id: date
               run: echo "::set-output name=date::$(date +'%Y-%m-%d')"
             - name: Cargo registry cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -343,7 +343,7 @@ jobs:
                   components: llvm-tools-preview
 
             - name: grcov cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/bin/grcov
@@ -358,7 +358,7 @@ jobs:
               run: sudo apt-get update; sudo apt-get install -y cmake libgtest-dev google-mock libboost-dev libxkbcommon-dev libwayland-dev libdisplay-info-dev
 
             - name: WLCS build cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: wlcs
                   key: ${{ runner.os }}-build-wlcs-${{ hashFiles('./compile_wlcs.sh') }}
@@ -393,13 +393,13 @@ jobs:
 
         steps:
             - name: Checkout sources
-              uses: actions/checkout@v3
+              uses: actions/checkout@v7
 
             - name: Get date for registry cache
               id: date
               run: echo "::set-output name=date::$(date +'%Y-%m-%d')"
             - name: Cargo registry cache
-              uses: actions/cache@v3
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -425,13 +425,13 @@ jobs:
               run: cp ./doc_index.html ./target/doc/index.html
 
             - name: Upload static files as artifact
-              uses: actions/upload-pages-artifact@v3
+              uses: actions/upload-pages-artifact@v5
               with:
                   path: ./target/doc
 
             - name: Deploy to GitHub Pages
               if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master'  }}
-              uses: actions/deploy-pages@v4
+              uses: actions/deploy-pages@v5
 
 permissions:
   pages: write

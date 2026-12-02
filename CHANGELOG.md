@@ -396,6 +396,8 @@ If `import_node` is `None` direct-scanout of client-buffers won't be used.
 +fn GbmFramebufferExporter::new(gbm: Device<A>, import_node: Option<DrmNode>) -> Self
 ```
 
+`TabletSeat` is now stored in thread-safe user-data and can be accessed from other threads.
+
 ### Additions
 
 #### WeakDrmDeviceFd
