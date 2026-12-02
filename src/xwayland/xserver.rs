@@ -8,7 +8,10 @@ use std::{
         process::CommandExt,
     },
     process::{Child, Command},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -18,7 +21,196 @@ use wayland_server::{Client, DisplayHandle};
 
 use crate::{utils::user_data::UserDataMap, wayland::compositor::CompositorClientState};
 
+#[cfg(test)]
+use super::x11_sockets::prepare_x11_sockets_in;
 use super::x11_sockets::{X11Lock, prepare_x11_sockets};
+
+/// An X11 display reservation that outlives individual Xwayland processes.
+///
+/// It keeps the X11 lock file and listening sockets alive while no server is
+/// running, so connections can be queued and Xwayland can later start on the
+/// same display. Clones share the reservation; the lock and sockets are removed
+/// when the last clone is dropped.
+///
+/// Use [`spawn`](Self::spawn) or
+/// [`spawn_with_inherited_env`](Self::spawn_with_inherited_env) to start
+/// Xwayland on the reservation.
+#[derive(Debug, Clone)]
+pub struct XWaylandDisplay(Arc<ReservedDisplay>);
+
+#[derive(Debug)]
+struct ReservedDisplay {
+    sockets: Vec<UnixStream>,
+    lock: X11Lock,
+    in_use: AtomicBool,
+}
+
+#[derive(Debug)]
+struct ReservationClaim {
+    display: XWaylandDisplay,
+}
+
+impl Drop for ReservationClaim {
+    fn drop(&mut self) {
+        self.display.release();
+    }
+}
+
+impl XWaylandDisplay {
+    /// Reserve a display number and its listening sockets without starting Xwayland.
+    ///
+    /// `display` selects a specific display number; passing `None` picks the
+    /// first free display. The reservation is released when the last clone is
+    /// dropped.
+    pub fn new(display: Option<u32>, open_abstract_socket: bool) -> std::io::Result<Self> {
+        let (lock, sockets) = prepare_x11_sockets(display, open_abstract_socket)?;
+        Ok(Self::from_parts(lock, sockets))
+    }
+
+    #[cfg(test)]
+    fn new_in(
+        base_dir: &std::path::Path,
+        display: Option<u32>,
+        open_abstract_socket: bool,
+    ) -> std::io::Result<Self> {
+        let (lock, sockets) = prepare_x11_sockets_in(base_dir, display, open_abstract_socket)?;
+        Ok(Self::from_parts(lock, sockets))
+    }
+
+    fn from_parts(lock: X11Lock, sockets: Vec<UnixStream>) -> Self {
+        Self(Arc::new(ReservedDisplay {
+            sockets,
+            lock,
+            in_use: AtomicBool::new(false),
+        }))
+    }
+
+    /// The reserved X11 display number.
+    pub fn display_number(&self) -> u32 {
+        self.0.lock.display_number()
+    }
+
+    /// Listening sockets to watch for pending connections. Do not accept them;
+    /// Xwayland must accept the queued connections after it starts.
+    ///
+    /// Use [`UnixStream::try_clone`] to register a copy with an event loop.
+    pub fn listen_sockets(&self) -> &[UnixStream] {
+        &self.0.sockets
+    }
+
+    /// Starts Xwayland on this display reservation. `Xwayland` starts with only
+    /// `PATH` and `XDG_RUNTIME_DIR` from the compositor's environment; use
+    /// [`spawn_with_inherited_env`](Self::spawn_with_inherited_env) to inherit
+    /// the whole environment.
+    ///
+    /// Keep this reservation to watch for connections before startup and to
+    /// restart the server without changing `DISPLAY`. Stop watching the
+    /// listening sockets before starting the server and leave pending
+    /// connections for Xwayland to accept. Starting a second server on the same
+    /// reservation fails with [`std::io::ErrorKind::AddrInUse`] until the
+    /// previous [`XWayland`] handle is dropped.
+    ///
+    /// Other arguments and the return value match [`XWayland::spawn`].
+    ///
+    /// # Errors
+    /// Returns an error if the reservation is already in use, or if process
+    /// creation or Wayland client insertion fails.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn<K, V, I, A, AI, F>(
+        &self,
+        dh: &DisplayHandle,
+        envs: I,
+        extra_args: AI,
+        stdout: impl Into<std::process::Stdio>,
+        stderr: impl Into<std::process::Stdio>,
+        user_data: F,
+    ) -> std::io::Result<(XWayland, Client)>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<OsStr>,
+        V: AsRef<OsStr>,
+        AI: IntoIterator<Item = A>,
+        A: AsRef<OsStr>,
+        F: FnOnce(&UserDataMap),
+    {
+        XWayland::spawn_inner_on_display(
+            dh,
+            self.clone(),
+            envs,
+            extra_args,
+            stdout,
+            stderr,
+            user_data,
+            true,
+        )
+    }
+
+    /// Starts Xwayland on this display reservation, inheriting the compositor's
+    /// whole environment. `WAYLAND_SOCKET` is replaced and `envs` is applied
+    /// last.
+    ///
+    /// Keep this reservation to watch for connections before startup and to
+    /// restart the server without changing `DISPLAY`. Stop watching the
+    /// listening sockets before starting the server and leave pending
+    /// connections for Xwayland to accept. Starting a second server on the same
+    /// reservation fails with [`std::io::ErrorKind::AddrInUse`] until the
+    /// previous [`XWayland`] handle is dropped.
+    ///
+    /// Other arguments and the return value match
+    /// [`XWayland::spawn_with_inherited_env`].
+    ///
+    /// # Errors
+    /// Returns an error if the reservation is already in use, or if process
+    /// creation or Wayland client insertion fails.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_inherited_env<K, V, I, A, AI, F>(
+        &self,
+        dh: &DisplayHandle,
+        envs: I,
+        extra_args: AI,
+        stdout: impl Into<std::process::Stdio>,
+        stderr: impl Into<std::process::Stdio>,
+        user_data: F,
+    ) -> std::io::Result<(XWayland, Client)>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<OsStr>,
+        V: AsRef<OsStr>,
+        AI: IntoIterator<Item = A>,
+        A: AsRef<OsStr>,
+        F: FnOnce(&UserDataMap),
+    {
+        XWayland::spawn_inner_on_display(
+            dh,
+            self.clone(),
+            envs,
+            extra_args,
+            stdout,
+            stderr,
+            user_data,
+            false,
+        )
+    }
+
+    fn claim(&self) -> std::io::Result<ReservationClaim> {
+        self.0
+            .in_use
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ReservationClaim {
+                display: self.clone(),
+            })
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::AddrInUse,
+                    "Xwayland is already running on this display reservation",
+                )
+            })
+    }
+
+    fn release(&self) {
+        self.0.in_use.store(false, Ordering::Release);
+    }
+}
 
 /// A handle to a running XWayland process. Using XWayland as an xserver for
 /// X11-based clients requires two connections: one wayland socket, where
@@ -93,6 +285,10 @@ impl XWayland {
     /// compositor's environment, plus `envs`. To pass the whole environment
     /// instead, use [`spawn_with_inherited_env`](Self::spawn_with_inherited_env).
     ///
+    /// To start Xwayland on demand and keep its display reserved across
+    /// restarts, reserve a [`XWaylandDisplay`] and use
+    /// [`XWaylandDisplay::spawn`].
+    ///
     /// ## Arguments
     ///
     /// - `display` - if provided, only the given display number will be tested.
@@ -159,6 +355,10 @@ impl XWayland {
     ///
     /// Returns an error if the X11 sockets cannot be set up, `Xwayland` cannot
     /// be started, or its client cannot be added to the display.
+    ///
+    /// To start Xwayland on demand and keep its display reserved across
+    /// restarts, reserve a [`XWaylandDisplay`] and use
+    /// [`XWaylandDisplay::spawn_with_inherited_env`].
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_with_inherited_env<K, V, I, A, AI, F>(
         dh: &DisplayHandle,
@@ -211,11 +411,76 @@ impl XWayland {
         A: AsRef<OsStr>,
         F: FnOnce(&UserDataMap),
     {
+        let reservation = XWaylandDisplay::new(display.into(), open_abstract_socket)?;
+        Self::spawn_inner_on_display(
+            dh,
+            reservation,
+            envs,
+            extra_args,
+            stdout,
+            stderr,
+            user_data,
+            clear_env,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_inner_on_display<K, V, I, A, AI, F>(
+        dh: &DisplayHandle,
+        reservation: XWaylandDisplay,
+        envs: I,
+        extra_args: AI,
+        stdout: impl Into<std::process::Stdio>,
+        stderr: impl Into<std::process::Stdio>,
+        user_data: F,
+        clear_env: bool,
+    ) -> std::io::Result<(Self, Client)>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<OsStr>,
+        V: AsRef<OsStr>,
+        AI: IntoIterator<Item = A>,
+        A: AsRef<OsStr>,
+        F: FnOnce(&UserDataMap),
+    {
+        let claim = reservation.claim()?;
+        Self::spawn_on_claimed_display(
+            dh,
+            &reservation,
+            claim,
+            envs,
+            extra_args,
+            stdout,
+            stderr,
+            user_data,
+            clear_env,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_on_claimed_display<K, V, I, A, AI, F>(
+        dh: &DisplayHandle,
+        reservation: &XWaylandDisplay,
+        claim: ReservationClaim,
+        envs: I,
+        extra_args: AI,
+        stdout: impl Into<std::process::Stdio>,
+        stderr: impl Into<std::process::Stdio>,
+        user_data: F,
+        clear_env: bool,
+    ) -> std::io::Result<(Self, Client)>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<OsStr>,
+        V: AsRef<OsStr>,
+        AI: IntoIterator<Item = A>,
+        A: AsRef<OsStr>,
+        F: FnOnce(&UserDataMap),
+    {
         let (x_wm_x11, x_wm_me) = UnixStream::pair()?;
         let (wl_x11, wl_me) = UnixStream::pair()?;
-
-        let (lock, listen_sockets) = prepare_x11_sockets(display.into(), open_abstract_socket)?;
-        let display_number = lock.display_number();
+        let display_number = reservation.display_number();
+        let listen_sockets = reservation.listen_sockets();
 
         // XWayland writes the the display number and a newline to this pipe when it's ready.
         let (displayfd_recv, displayfd_send) =
@@ -235,7 +500,7 @@ impl XWayland {
             .arg("-displayfd")
             .arg(displayfd_send.as_raw_fd().to_string());
 
-        for socket in &listen_sockets {
+        for socket in listen_sockets {
             command.arg("-listenfd").arg(socket.as_raw_fd().to_string());
         }
 
@@ -290,7 +555,7 @@ impl XWayland {
         let wrapper = unsafe { calloop::generic::FdWrapper::new(displayfd_recv.as_raw_fd()) };
         let source = calloop::generic::Generic::new(wrapper, calloop::Interest::READ, calloop::Mode::Level);
         let inner = Instance {
-            display_lock: lock,
+            claim,
             display_fd: displayfd_recv,
             x11_socket: Some(x_wm_me),
         };
@@ -325,10 +590,18 @@ impl XWayland {
         ))
     }
 
+    /// A file descriptor that becomes readable when the Xwayland process exits.
+    ///
+    /// This is `None` if the pidfd could not be opened when the server was
+    /// started, or if the client has already disconnected.
+    pub fn pidfd(&self) -> Option<BorrowedFd<'_>> {
+        self.client.get_data::<XWaylandClientData>()?.pidfd()
+    }
+
     /// Returns the X11 display used by the instance, suitable for setting the
     /// `DISPLAY` environment variable.
     pub fn display_number(&self) -> u32 {
-        self.inner.lock().unwrap().display_lock.display_number()
+        self.inner.lock().unwrap().reservation().display_number()
     }
 
     /// Returns a file descriptor which can be polled for readiness. When the fd
@@ -360,7 +633,7 @@ impl XWayland {
 
 #[derive(Debug)]
 struct Instance {
-    display_lock: X11Lock,
+    claim: ReservationClaim,
     x11_socket: Option<UnixStream>,
     display_fd: OwnedFd,
 }
@@ -396,7 +669,7 @@ impl calloop::EventSource for XWayland {
             callback(
                 XWaylandEvent::Ready {
                     x11_socket,
-                    display_number: guard.display_lock.display_number(),
+                    display_number: guard.reservation().display_number(),
                 },
                 &mut (),
             );
@@ -435,6 +708,10 @@ impl Drop for XWayland {
 }
 
 impl Instance {
+    fn reservation(&self) -> &XWaylandDisplay {
+        &self.claim.display
+    }
+
     fn take_socket(&mut self) -> std::io::Result<Option<UnixStream>> {
         trace!("checking for XWayland readiness");
 
@@ -504,4 +781,59 @@ unsafe fn unset_cloexec(fd: RawFd) -> std::io::Result<()> {
     let fd = unsafe { BorrowedFd::borrow_raw(fd) };
     rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+    };
+
+    fn reserve_display() -> (tempfile::TempDir, XWaylandDisplay) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".X11-unix")).unwrap();
+        // Avoid the display numbers selected by ordinary auto-started servers.
+        let display = (100..200)
+            .find_map(|n| XWaylandDisplay::new_in(dir.path(), Some(n), false).ok())
+            .expect("reserve an isolated X11 display");
+        (dir, display)
+    }
+
+    #[test]
+    fn reservation_keeps_pending_connections_and_lock_until_last_owner_drops() {
+        let (dir, display) = reserve_display();
+        let number = display.display_number();
+        let path = dir.path().join(format!(".X11-unix/X{number}"));
+        let lock = dir.path().join(format!(".X{number}-lock"));
+        let retained = display.clone();
+        drop(display);
+        assert!(XWaylandDisplay::new_in(dir.path(), Some(number), false).is_err());
+        let mut peer = UnixStream::connect(&path).unwrap();
+        peer.write_all(b"pending X11 handshake").unwrap();
+        // Simulate the server accepting a connection after deferred startup.
+        let server = rustix::net::accept(&retained.listen_sockets()[0]).unwrap();
+        let mut data = [0; 21];
+        std::fs::File::from(server).read_exact(&mut data).unwrap();
+        assert_eq!(&data, b"pending X11 handshake");
+        drop(retained);
+        assert!(!path.exists());
+        assert!(!lock.exists());
+        // The same address can be reserved again after the final owner exits.
+        let again = XWaylandDisplay::new_in(dir.path(), Some(number), false).unwrap();
+        assert_eq!(again.display_number(), number);
+    }
+
+    #[test]
+    fn reservation_can_only_be_claimed_once() {
+        let (_dir, display) = reserve_display();
+        let claim = display.claim().unwrap();
+        assert_eq!(display.claim().unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+        drop(claim);
+        let claim = display.claim().unwrap();
+        drop(claim);
+        drop(display);
+        drop(_dir);
+    }
 }
