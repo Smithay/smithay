@@ -334,19 +334,23 @@ impl LayerMap {
                 size.w = size.w.min(source.size.w);
                 size.h = size.h.min(source.size.h);
                 if size.w.0 == 0 {
-                    size.w.0 = source.size.w.0 / 2;
+                    size.w.0 = if data.anchor.anchored_horizontally() {
+                        source.size.w.0
+                    } else {
+                        source.size.w.0 / 2
+                    };
                 }
                 if size.h.0 == 0 {
-                    size.h.0 = source.size.h.0 / 2;
-                }
-                if data.anchor.anchored_horizontally() {
-                    size.w = source.size.w;
-                }
-                if data.anchor.anchored_vertically() {
-                    size.h = source.size.h;
+                    size.h.0 = if data.anchor.anchored_vertically() {
+                        source.size.h.0
+                    } else {
+                        source.size.h.0 / 2
+                    };
                 }
 
-                let x = if data.anchor.contains(Anchor::LEFT) {
+                let x = if data.anchor.anchored_horizontally() {
+                    source.loc.x + Saturating(data.margin.left) + Saturating((source.size.w.0 - size.w.0) / 2)
+                } else if data.anchor.contains(Anchor::LEFT) {
                     source.loc.x + Saturating(data.margin.left)
                 } else if data.anchor.contains(Anchor::RIGHT) {
                     source.loc.x + (source.size.w - size.w)
@@ -354,7 +358,9 @@ impl LayerMap {
                     source.loc.x + Saturating((source.size.w.0 / 2) - (size.w.0 / 2))
                 };
 
-                let y = if data.anchor.contains(Anchor::TOP) {
+                let y = if data.anchor.anchored_vertically() {
+                    source.loc.y + Saturating(data.margin.top) + Saturating((source.size.h.0 - size.h.0) / 2)
+                } else if data.anchor.contains(Anchor::TOP) {
                     source.loc.y + Saturating(data.margin.top)
                 } else if data.anchor.contains(Anchor::BOTTOM) {
                     source.loc.y + (source.size.h - size.h)
