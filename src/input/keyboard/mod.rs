@@ -249,10 +249,10 @@ pub(crate) struct KbdInternal<D: SeatHandler> {
     pub(crate) pressed_keys: HashSet<Keycode>,
     pub(crate) key_sources: HashMap<Keycode, HashSet<KeyboardSource>>,
     pub(crate) forwarded_pressed_keys: HashSet<Keycode>,
-    /// Keys that were actually sent to the focused client
+    /// Keys that the focused client considers pressed
     ///
     /// Unlike `forwarded_pressed_keys`, this excludes presses swallowed by a grab.
-    /// Not reset on focus change, as the new focus receives the held keys in `enter`.
+    /// Updated on focus change as well, as the new focus receives the held keys in `enter`.
     delivered_pressed_keys: HashSet<Keycode>,
     pub(crate) mods_state: ModifiersState,
     xkb: Arc<Mutex<Xkb>>,
@@ -1899,12 +1899,14 @@ impl<D: SeatHandler + 'static> KeyboardInnerHandle<'_, D> {
                 }
                 (focus, Some((old_focus, _))) => {
                     trace!("Focus set to new surface");
+                    inner.delivered_pressed_keys = inner.forwarded_pressed_keys.clone();
                     let (keys, mods) = inner.focus_enter_state();
 
                     focus.replace(old_focus, self.seat, data, keys, mods, serial);
                     data.focus_changed(self.seat, Some(&focus));
                 }
                 (focus, None) => {
+                    inner.delivered_pressed_keys = inner.forwarded_pressed_keys.clone();
                     let (keys, mods) = inner.focus_enter_state();
 
                     focus.enter(self.seat, data, keys, serial);
@@ -1914,6 +1916,7 @@ impl<D: SeatHandler + 'static> KeyboardInnerHandle<'_, D> {
             }
         } else if let Some((old_focus, _)) = inner.focus.take() {
             trace!("Focus unset");
+            inner.delivered_pressed_keys.clear();
             old_focus.leave(self.seat, data, serial);
         }
     }
