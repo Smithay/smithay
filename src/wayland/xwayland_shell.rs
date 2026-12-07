@@ -365,9 +365,7 @@ fn serial_commit_hook<D: XWaylandShellHandler + XwmHandler + SeatHandler + 'stat
                         .by_serial
                         .insert(serial, surface.clone());
 
-                    // The pending serial is never cleared, so this runs on every commit of the
-                    // surface: only add the destruction hook the first time. The hook only removes
-                    // the entry while it still belongs to this surface, as a serial can be reused.
+                    
                     if previous.as_ref() != Some(surface) {
                         compositor::add_destruction_hook::<D, _>(surface, move |state, surface| {
                             let by_serial = &mut XWaylandShellHandler::xwayland_shell_state(state).by_serial;
