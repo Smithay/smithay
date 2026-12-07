@@ -95,16 +95,14 @@ impl<D: SeatHandler + 'static> KeyRepeat<D> {
         let delay = Duration::from_millis(delay.max(0) as u64);
         let interval = (Duration::from_secs(1) / rate as u32).max(Duration::from_millis(1));
 
-        let mut deadline = Instant::now() + delay;
-        let mut time = InputTime::from_micros(time.micros() + delay.as_micros() as u64);
+        let pressed_at = Instant::now();
         let token = self
             .loop_handle
-            .insert_source(Timer::from_deadline(deadline), move |_, _, data| {
+            .insert_source(Timer::from_duration(delay), move |_, _, data| {
+                let elapsed = pressed_at.elapsed();
+                let time = InputTime::from_micros(time.micros() + elapsed.as_micros() as u64);
                 on_repeat(data, keycode, time);
-                // I'm doing this deadline thingy because I'm afraid a normal callop timer might accumulate latency over time
-                deadline += interval;
-                time = InputTime::from_micros(time.micros() + interval.as_micros() as u64);
-                TimeoutAction::ToInstant(deadline)
+                TimeoutAction::ToDuration(interval)
             })
             .expect("Failed to insert key repeat timer");
 
