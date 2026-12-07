@@ -169,6 +169,10 @@ while using input handle methods that don't affect the grab.) As a result there 
 `KeyboardTarget` has a new required method `key_repeat`, called for compositor-side key repeats
 (`wl_keyboard` version 10). If you don't care about compositor-side repeat, it can be left empty.
 
+`KeyboardGrab` has a new required method `input_repeat`, called for compositor-side key repeats.
+Call `KeyboardInnerHandle::input_repeat` to forward the repeat to the focused client, or leave it
+empty to swallow it (which grabs that swallow key presses in `input` should likely do).
+
 ### Additions
 
 - `TouchHandle::last_down` gives the serial of the last `wl_touch.down` sent to

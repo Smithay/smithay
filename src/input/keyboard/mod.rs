@@ -730,7 +730,9 @@ pub trait KeyboardGrab<D: SeatHandler>: Send + Downcast {
 
     /// A compositor-side key repeat was reported.
     ///
-    /// The default implementation forwards it to the focused client.
+    /// Call [`KeyboardInnerHandle::input_repeat`] to forward it to the focused client.
+    /// A grab that swallows key presses in [`KeyboardGrab::input`] should likely swallow
+    /// their repeats too.
     fn input_repeat(
         &mut self,
         data: &mut D,
@@ -738,9 +740,7 @@ pub trait KeyboardGrab<D: SeatHandler>: Send + Downcast {
         keycode: Keycode,
         serial: Serial,
         time: InputTime,
-    ) {
-        handle.input_repeat(data, keycode, serial, time)
-    }
+    );
 
     /// A focus change was requested.
     fn set_focus(
@@ -1961,6 +1961,17 @@ impl<D: SeatHandler + 'static> KeyboardGrab<D> for DefaultGrab {
         time: InputTime,
     ) {
         handle.input(data, keycode, state, modifiers, serial, time)
+    }
+
+    fn input_repeat(
+        &mut self,
+        data: &mut D,
+        handle: &mut KeyboardInnerHandle<'_, D>,
+        keycode: Keycode,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        handle.input_repeat(data, keycode, serial, time)
     }
 
     fn set_focus(
