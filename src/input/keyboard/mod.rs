@@ -1328,6 +1328,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
                 }
                 KeyState::Released => {
                     inner.forwarded_pressed_keys.remove(&keycode);
+                    inner.delivered_pressed_keys.remove(&keycode);
                 }
             };
 
