@@ -2152,7 +2152,7 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
             WmInputModel::None => return,
             WmInputModel::Passive => (true, false),
             WmInputModel::LocallyActive => (true, true),
-            WmInputModel::GloballyActive => (false, true),
+            WmInputModel::GloballyActive => (true, true),
         };
 
         if let Some(release) = &self.focus_release {
