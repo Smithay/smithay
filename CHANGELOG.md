@@ -367,6 +367,9 @@ blocking the compositor while they resume.
 calls `create_frame` while the session still has an active frame, as the protocol requires. Previously
 the request was accepted and the extra frame was silently added to the session.
 
+`DrmCompositor` no longer panics with "Lost track of cursor device" when mapping the cursor buffer
+fails (e.g. with `ENOMEM`). The cursor plane is skipped for that frame instead.
+
 ## 0.7.0
 
 ### Breaking changes

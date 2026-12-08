@@ -3367,7 +3367,8 @@ where
                         Ok(())
                     },
                 )
-                .expect("Lost track of cursor device");
+                .inspect_err(|err| debug!("Failed to map cursor buffer: {err}"))
+                .ok()?;
 
             if let Err(err) = ret {
                 debug!("{err}");
