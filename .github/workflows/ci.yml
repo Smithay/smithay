@@ -61,6 +61,7 @@ jobs:
             - name: Install cargo-cache
               run: cargo install cargo-cache --version ${{ steps.cargocacheversion.outputs.version }}
             - name: Clean cargo cache of old items
+              continue-on-error: true
               run: cargo cache clean-unref
             - name: System dependencies
               run: sudo apt-get update; sudo apt-get install -y libdrm-dev libudev-dev libgbm-dev libxkbcommon-dev libegl1-mesa-dev libwayland-dev libinput-dev libdbus-1-dev libsystemd-dev libseat-dev libdisplay-info-dev
