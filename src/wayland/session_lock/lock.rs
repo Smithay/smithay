@@ -22,7 +22,7 @@ const LOCK_SURFACE_ROLE: &str = "ext_session_lock_surface_v1";
 #[derive(Debug)]
 pub struct SessionLockState {
     pub(super) done: Arc<AtomicBool>,
-    locked_outputs: Mutex<Vec<WeakOutput>>,
+    locked_outputs: Arc<Mutex<Vec<WeakOutput>>>,
 }
 
 impl SessionLockState {
@@ -85,6 +85,8 @@ where
                 let data = ExtLockSurfaceUserData {
                     surface: surface.downgrade(),
                     done: Arc::clone(&self.done),
+                    output: weak_output,
+                    locked_outputs: Arc::clone(&self.locked_outputs),
                 };
                 let lock_surface = data_init.init(id, data);
 

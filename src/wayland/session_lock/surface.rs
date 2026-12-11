@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::backend::renderer::buffer_dimensions;
+use crate::output::WeakOutput;
 use crate::utils::{IsAlive, Logical, SERIAL_COUNTER, Serial, Size};
 use crate::wayland::compositor::{self, BufferAssignment, Cacheable, SurfaceAttributes};
 use crate::wayland::viewporter::{ViewportCachedState, ViewporterSurfaceState};
@@ -25,6 +26,8 @@ pub struct ExtLockSurfaceUserData {
     // cycle.
     pub(crate) surface: Weak<WlSurface>,
     pub(super) done: Arc<AtomicBool>,
+    pub(super) output: Option<WeakOutput>,
+    pub(super) locked_outputs: Arc<Mutex<Vec<WeakOutput>>>,
 }
 
 impl<D> Dispatch2<ExtSessionLockSurfaceV1, D> for ExtLockSurfaceUserData
@@ -77,6 +80,11 @@ where
         _client: wayland_server::backend::ClientId,
         _resource: &ExtSessionLockSurfaceV1,
     ) {
+        self.locked_outputs
+            .lock()
+            .unwrap()
+            .retain(|o| o.is_alive() && self.output.as_ref().is_none_or(|output| o != output));
+
         if let Ok(surface) = self.surface.upgrade() {
             compositor::with_states(&surface, |states| {
                 let mut attributes = states
