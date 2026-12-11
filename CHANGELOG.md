@@ -184,6 +184,20 @@ empty to swallow it (which grabs that swallow key presses in `input` should like
   `XDG_RUNTIME_DIR`. This lets `Xwayland` find GPU drivers installed outside
   the default paths, for example through `LD_LIBRARY_PATH`.
 
+- `XWaylandDisplay` reserves an X11 display and its listening sockets without
+  starting Xwayland. `XWaylandDisplay::spawn` and
+  `XWaylandDisplay::spawn_with_inherited_env` start the server on a reservation,
+  so compositors can start Xwayland on demand and restart it on the same
+  display. `XWayland::pidfd` exposes the server's process file descriptor for
+  lifecycle tracking.
+
+- `X11Wm::allow_idle_termination` marks the XWM connection as terminatable
+  through XFixes 6, allowing Xwayland to exit once no other clients remain.
+
+- `selection::current_selection_mime_types` returns the MIME types of the
+  current clipboard or primary selection, including compositor-owned
+  selections, so a bridge initialized after seat startup can synchronize.
+
 - Add `WmWindowProperty::Other` to forward unrecognized X11 property changes to the compositor.
 
 
@@ -316,6 +330,13 @@ additionally drops the buffers cached for copying between a render and a target 
 `Renderer` owns.
 
 ### Bugfixes
+
+`X11Wm` now removes its event-loop sources, and retires its selection transfer
+sources, when dropped. Previously replacing or restarting the XWM could leave
+stale sources delivering events to a removed instance.
+
+`X11Wm::new_selection` now flushes the X11 connection immediately, so selection
+ownership changes are not delayed until unrelated X11 activity.
 
 `LibinputInputBackend` now processes events libinput has queued without making its file descriptor
 readable: the `DeviceAdded` events for devices already present after `Libinput::udev_assign_seat` and
