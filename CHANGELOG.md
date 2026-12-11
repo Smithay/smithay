@@ -377,6 +377,11 @@ the request was accepted and the extra frame was silently added to the session.
 `DrmCompositor` no longer panics with "Lost track of cursor device" when mapping the cursor buffer
 fails (e.g. with `ENOMEM`). The cursor plane is skipped for that frame instead.
 
+`wl_data_device.set_selection` and `zwp_primary_selection_device_v1.set_selection` now send
+`cancelled` to the source when the request is denied because the client lacks keyboard focus.
+Previously the source was silently ignored, so the client kept believing it owned the selection, and
+some (such as Chromium) kept pasting their own stale data instead of reading later selections.
+
 ## 0.7.0
 
 ### Breaking changes
