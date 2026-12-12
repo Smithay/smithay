@@ -63,6 +63,7 @@ Rust.
 - [Slipstream](https://github.com/peterwalker78/slipstream-desktop): A keyboard-first Wayland desktop that holds your notifications until you pause.
 - [xfwl4](https://gitlab.xfce.org/xfce/xfwl4): [Xfce](https://xfce.org/)'s Wayland compositor
 - [swayward](https://github.com/swayward-wm/swayward): An i3/sway-compatible tiling Wayland compositor (forked from niri).
+- [Reprise](https://github.com/reprise-project/reprise-desktop): A Wayland desktop with three interfaces, in the style of Windows 98, XP and 7.
 
 ## System Dependencies
 
