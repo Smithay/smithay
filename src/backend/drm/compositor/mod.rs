@@ -2613,6 +2613,69 @@ where
         flip.map_err(FrameError::DrmError)
     }
 
+    /// Moves the cursor plane of the frames that are not yet on their way to the display.
+    ///
+    /// This affects the frame returned by the last [`render_frame`](DrmCompositor::render_frame)
+    /// that has not been queued yet, and the frame waiting in the queue behind a pending one
+    /// (see [`queue_frame`](DrmCompositor::queue_frame)), without rendering again. A compositor
+    /// that renders ahead of time can call this right before the queued frame gets submitted
+    /// (before [`frame_submitted`](DrmCompositor::frame_submitted)) so the cursor shows its
+    /// latest position instead of the one it had when the frame was rendered.
+    ///
+    /// `location` is the physical location of the cursor element relative to the output, as
+    /// returned by its [`Element::location`]. Only the position changes: the cursor image stays
+    /// the one the frame was rendered with.
+    ///
+    /// Returns `true` if at least one frame now places its cursor plane at `location`. Frames that
+    /// do not use a cursor plane (the cursor was composited or hidden) are left untouched, and so
+    /// is a frame whose cursor plane would end up completely outside of the output.
+    #[profiling::function]
+    pub fn update_cursor_location(&mut self, location: Point<i32, Physical>) -> bool {
+        let Ok((current_size, _, output_transform)) =
+            <(Size<i32, Physical>, Scale<f64>, Transform)>::try_from(&self.output_mode_source)
+        else {
+            return false;
+        };
+        let output_transform = output_transform.invert();
+        let output_geometry: Rectangle<i32, Physical> =
+            Rectangle::from_size(output_transform.transform_size(current_size));
+
+        let cursor_planes = self.planes.cursor.iter().map(|info| info.handle).collect::<Vec<_>>();
+        let frames = self
+            .queued_frame
+            .iter_mut()
+            .map(|queued| &mut queued.prepared_frame.frame)
+            .chain(self.next_frame.iter_mut().map(|next| &mut next.frame));
+
+        let mut updated = false;
+        for frame in frames {
+            for handle in &cursor_planes {
+                let Some(plane_state) = frame.plane_state_mut(*handle) else {
+                    continue;
+                };
+                let Some(config) = plane_state.config.as_mut() else {
+                    continue;
+                };
+                let plane_size = config.properties.dst.size;
+                let plane_location =
+                    cursor_plane_location(location, output_transform, output_geometry.size, plane_size);
+                if !Rectangle::new(plane_location, plane_size).overlaps(output_geometry) {
+                    trace!("not moving the cursor plane {:?} outside of the output", handle);
+                    continue;
+                }
+                if config.properties.dst.loc != plane_location {
+                    config.properties.dst.loc = plane_location;
+                    // Same as repositioning in `try_assign_cursor_plane`: the plane had a cursor
+                    // assigned, so a location change does not need to be tested.
+                    plane_state.skip = false;
+                    plane_state.needs_test = false;
+                }
+                updated = true;
+            }
+        }
+        updated
+    }
+
     /// Marks the current frame as submitted.
     ///
     /// *Note*: Needs to be called, after the vblank event of the matching [`DrmDevice`](super::DrmDevice)
@@ -3137,9 +3200,12 @@ where
 
         // this calculates the location of the cursor plane taking the simulated transform
         // into consideration
-        let cursor_plane_location = output_transform
-            .transform_point_in(element.location(scale), &output_geometry.size)
-            - output_transform.transform_point_in(Point::default(), &cursor_plane_size);
+        let cursor_plane_location = cursor_plane_location(
+            element.location(scale),
+            output_transform,
+            output_geometry.size,
+            cursor_plane_size,
+        );
 
         let previous_state = self
             .pending_frame
@@ -4201,6 +4267,19 @@ fn apply_output_transform(transform: Transform, output_transform: Transform) -> 
 }
 
 #[profiling::function]
+/// Location of the cursor plane for a cursor element at `location` (physical, relative to the
+/// output, as returned by [`Element::location`]), taking the simulated output transform into
+/// consideration.
+fn cursor_plane_location(
+    location: Point<i32, Physical>,
+    output_transform: Transform,
+    output_size: Size<i32, Physical>,
+    cursor_plane_size: Size<i32, Physical>,
+) -> Point<i32, Physical> {
+    output_transform.transform_point_in(location, &output_size)
+        - output_transform.transform_point_in(Point::default(), &cursor_plane_size)
+}
+
 fn copy_element_to_cursor_bo<R, E>(
     renderer: &mut R,
     element: &E,
@@ -4450,4 +4529,31 @@ fn drm_compositor_is_send() {
 
     is_send::<DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>>(
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cursor_plane_location;
+    use crate::utils::{Physical, Point, Size, Transform};
+
+    #[test]
+    fn cursor_plane_location_follows_the_output_transform() {
+        let output = Size::<i32, Physical>::from((2560, 1440));
+        let plane = Size::<i32, Physical>::from((64, 64));
+        let at = Point::<i32, Physical>::from((100, 200));
+        // Without a transform the plane goes where the element is, even partially outside.
+        assert_eq!(cursor_plane_location(at, Transform::Normal, output, plane), at);
+        let left = Point::<i32, Physical>::from((-10, 5));
+        assert_eq!(cursor_plane_location(left, Transform::Normal, output, plane), left);
+        // A flipped output mirrors the location and accounts for the size of the plane.
+        assert_eq!(
+            cursor_plane_location(at, Transform::Flipped, output, plane),
+            Point::from((2560 - 100 - 64, 200))
+        );
+        // Rotated by 180 degrees, both axes.
+        assert_eq!(
+            cursor_plane_location(at, Transform::_180, output, plane),
+            Point::from((2560 - 100 - 64, 1440 - 200 - 64))
+        );
+    }
 }
