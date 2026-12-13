@@ -48,11 +48,24 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
         // of a xdg_surface has to be sent during the commit if
         // the surface is not already configured
         let window = WindowElement(Window::new_wayland_window(surface.clone()));
+
+        self.windows.push(window.clone());
+        if let Some(workspace) = self.active_workspace() {
+            window.workspace_enter(workspace);
+        }
+
         place_new_window(&mut self.space, self.pointer.current_location(), &window, true);
 
         compositor::add_post_commit_hook(surface.wl_surface(), |state: &mut Self, _, surface| {
             handle_toplevel_commit(&mut state.space, surface);
         });
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        use smithay::desktop::WindowSurface;
+
+        self.windows
+            .retain(|w| !matches!(w.0.underlying_surface(), WindowSurface::Wayland(s) if s == &surface));
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {

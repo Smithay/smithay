@@ -126,6 +126,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
             }
 
+            KeyAction::ActivateWorkspace(num) => {
+                let workspace = self.workspace_manager_state.workspaces().nth(num).cloned();
+
+                if let Some(workspace) = workspace {
+                    self.activate_workspace(workspace);
+                }
+            }
+
             _ => unreachable!(
                 "Common key action handler encountered backend specific action {:?}",
                 action
@@ -739,7 +747,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     | KeyAction::Quit
                     | KeyAction::Run(_)
                     | KeyAction::TogglePreview
-                    | KeyAction::ToggleDecorations => self.process_common_key_action(action),
+                    | KeyAction::ToggleDecorations
+                    | KeyAction::ActivateWorkspace(_) => self.process_common_key_action(action),
 
                     _ => tracing::warn!(
                         ?action,
@@ -972,7 +981,8 @@ impl AnvilState<UdevData> {
                     | KeyAction::Quit
                     | KeyAction::Run(_)
                     | KeyAction::TogglePreview
-                    | KeyAction::ToggleDecorations => self.process_common_key_action(action),
+                    | KeyAction::ToggleDecorations
+                    | KeyAction::ActivateWorkspace(_) => self.process_common_key_action(action),
 
                     _ => unreachable!(),
                 },
@@ -1385,6 +1395,7 @@ enum KeyAction {
     RotateOutput,
     ToggleTint,
     ToggleDecorations,
+    ActivateWorkspace(usize),
     /// Do nothing more
     None,
 }
@@ -1403,6 +1414,8 @@ fn process_keyboard_shortcut(modifiers: ModifiersState, keysym: Keysym) -> Optio
     } else if modifiers.logo && keysym == Keysym::Return {
         // run terminal
         Some(KeyAction::Run("weston-terminal".into()))
+    } else if modifiers.logo && modifiers.ctrl && (xkb::KEY_1..=xkb::KEY_9).contains(&keysym.raw()) {
+        Some(KeyAction::ActivateWorkspace((keysym.raw() - xkb::KEY_1) as usize))
     } else if modifiers.logo && (xkb::KEY_1..=xkb::KEY_9).contains(&keysym.raw()) {
         Some(KeyAction::Screen((keysym.raw() - xkb::KEY_1) as usize))
     } else if modifiers.logo && modifiers.shift && keysym == Keysym::M {
@@ -1446,7 +1459,8 @@ impl<BackendData: Backend> VirtualKeyboardHandler for AnvilState<BackendData> {
                     | KeyAction::Quit
                     | KeyAction::Run(_)
                     | KeyAction::TogglePreview
-                    | KeyAction::ToggleDecorations) => self.process_common_key_action(action),
+                    | KeyAction::ToggleDecorations
+                    | KeyAction::ActivateWorkspace(_)) => self.process_common_key_action(action),
                     // VT switching and output changes are out-of-scope for virtual keyboards.
                     action => debug!(?action, "ignoring key action from a virtual keyboard"),
                 }

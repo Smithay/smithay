@@ -1,4 +1,8 @@
-use std::{borrow::Cow, time::Duration};
+use std::{
+    borrow::Cow,
+    cell::{RefCell, RefMut},
+    time::Duration,
+};
 
 use smithay::{
     backend::{
@@ -30,7 +34,10 @@ use smithay::{
     },
     render_elements,
     utils::{IsAlive, Logical, Physical, Point, Rectangle, Scale, Serial, user_data::UserDataMap},
-    wayland::{compositor::SurfaceData as WlSurfaceData, dmabuf::DmabufFeedback, seat::WaylandFocus},
+    wayland::{
+        compositor::SurfaceData as WlSurfaceData, dmabuf::DmabufFeedback, seat::WaylandFocus,
+        workspace_manager::workspace::Workspace,
+    },
 };
 
 use super::ssd::HEADER_BAR_HEIGHT;
@@ -560,5 +567,32 @@ where
                 .map(C::from)
                 .collect()
         }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct SavedLocation {
+    pub loc: Point<i32, Logical>,
+}
+
+impl WindowElement {
+    pub(crate) fn saved_location(&self) -> RefMut<'_, SavedLocation> {
+        self.user_data()
+            .get_or_insert(|| RefCell::new(SavedLocation::default()))
+            .borrow_mut()
+    }
+}
+
+impl WindowElement {
+    pub(crate) fn workspace(&self) -> Option<Workspace> {
+        self.workspace_cell().clone()
+    }
+
+    pub(crate) fn workspace_enter(&self, workspace: Workspace) {
+        self.workspace_cell().replace(workspace);
+    }
+
+    fn workspace_cell(&self) -> RefMut<'_, Option<Workspace>> {
+        self.user_data().get_or_insert(RefCell::default).borrow_mut()
     }
 }
