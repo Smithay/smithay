@@ -98,6 +98,16 @@ pub enum PingError {
     Connection(#[from] ConnectionError),
 }
 
+/// Describes which space the surface is assigned to
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpaceAssignment {
+    /// The surface is on a single space, identified by the specified index
+    Single(u32),
+    /// The surface is shown on all spaces
+    All,
+}
+
+pub(super) const SPACE_ASSIGNMENT_ALL: u32 = 0xffffffff;
 const DEFAULT_SYNC_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 // From http://fishsoup.net/misc/wm-spec-synchronization.html
 //   "If the client is continually redrawing, then the last seen value may be out of date when the
@@ -167,6 +177,7 @@ pub(crate) struct SharedSurfaceState {
     motif_hints: MwmHints,
     window_type: Vec<Atom>,
     pub(crate) opacity: Option<u32>,
+    space_assignment: SpaceAssignment,
     opaque_region: Option<RegionAttributes>,
     opaque_region_dirty: bool,
     frame_extents: FrameExtents<i32, Physical>,
@@ -375,6 +386,7 @@ impl X11Surface {
                 motif_hints: MwmHints::default(),
                 window_type: Vec::new(),
                 opacity: None,
+                space_assignment: SpaceAssignment::Single(0),
                 opaque_region: None,
                 opaque_region_dirty: true,
                 frame_extents: Default::default(),
@@ -1289,6 +1301,11 @@ impl X11Surface {
             .contains(&self.atoms._NET_WM_STATE_DEMANDS_ATTENTION)
     }
 
+    /// Returns which space the window is on.
+    pub fn space_assignment(&self) -> SpaceAssignment {
+        self.state.lock().unwrap().space_assignment
+    }
+
     /// Returns true if the window is client-side decorated
     pub fn is_decorated(&self) -> bool {
         let state = self.state.lock().unwrap();
@@ -1451,6 +1468,28 @@ impl X11Surface {
             self.change_net_state(&[], &[self.atoms._NET_WM_STATE_DEMANDS_ATTENTION])?;
         }
         Ok(())
+    }
+
+    /// Sets which space the window is on.
+    pub fn set_space_assignment(&self, assignment: SpaceAssignment) -> Result<(), ConnectionError> {
+        if let Some(conn) = self.conn.upgrade() {
+            let val = match assignment {
+                SpaceAssignment::Single(val) => val,
+                SpaceAssignment::All => SPACE_ASSIGNMENT_ALL,
+            };
+            conn.change_property32(
+                PropMode::REPLACE,
+                self.window,
+                self.atoms._NET_WM_DESKTOP,
+                AtomEnum::CARDINAL,
+                &[val],
+            )?;
+            conn.flush()?;
+            self.state.lock().unwrap().space_assignment = assignment;
+            Ok(())
+        } else {
+            Err(ConnectionError::UnknownError)
+        }
     }
 
     /// Returns the reported window type of the underlying X11 window if set.
@@ -1738,6 +1777,16 @@ impl X11Surface {
     fn update_toolkit_frame_extents(&self) -> Result<(), ConnectionError> {
         let frame_extents = self.fetch_gtk_frame_extents()?.unwrap_or_default();
         self.state.lock().unwrap().frame_extents = frame_extents;
+        Ok(())
+    }
+
+    pub(super) fn update_net_wm_desktop(&self) -> Result<(), ConnectionError> {
+        let space_assignment = match self.read_window_property_u32(self.atoms._NET_WM_DESKTOP)? {
+            Some(SPACE_ASSIGNMENT_ALL) => SpaceAssignment::All,
+            Some(val) => SpaceAssignment::Single(val),
+            None => SpaceAssignment::Single(0),
+        };
+        self.state.lock().unwrap().space_assignment = space_assignment;
         Ok(())
     }
 
