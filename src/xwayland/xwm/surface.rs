@@ -1262,7 +1262,8 @@ impl X11Surface {
 
     /// Returns if the window is sticky.
     ///
-    /// This is usually used to mean that the window should be shown on all workspaces.
+    /// If the compositor supports virtual desktops and panning, the surface should be kept in the
+    /// same spot on the monitor when panning.
     pub fn is_sticky(&self) -> bool {
         self.state
             .lock()
@@ -1421,7 +1422,8 @@ impl X11Surface {
 
     /// Sets the window's sticky state.
     ///
-    /// This is usually used to mean that the window should be shown on all workspaces.
+    /// If the compositor supports virtual desktops and panning, the surface should be kept in the
+    /// same spot on the monitor when panning.
     pub fn set_sticky(&self, sticky: bool) -> Result<(), ConnectionError> {
         if sticky {
             self.change_net_state(&[self.atoms._NET_WM_STATE_STICKY], &[])?;
