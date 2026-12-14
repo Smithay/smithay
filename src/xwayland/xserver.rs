@@ -279,12 +279,16 @@ impl XWayland {
         info!("spawning XWayland instance");
 
         let child = command.spawn()?;
+
+        #[cfg(target_os = "linux")]
         let pidfd = rustix::process::pidfd_open(
             rustix::process::Pid::from_child(&child),
             rustix::process::PidfdFlags::empty(),
         )
         .map_err(|err| tracing::warn!(?err, "Failed to open a pidfd for Xwayland"))
         .ok();
+        #[cfg(not(target_os = "linux"))]
+        let pidfd = None;
 
         // SAFETY: RawFd's AsRawFd impl is infallible.
         let wrapper = unsafe { calloop::generic::FdWrapper::new(displayfd_recv.as_raw_fd()) };
@@ -493,6 +497,8 @@ impl XWaylandClientData {
     }
 
     /// pidfd of the Xwayland process
+    ///
+    /// Available only on Linux; on other platforms it will return `None`.
     pub fn pidfd(&self) -> Option<BorrowedFd<'_>> {
         self.pidfd.as_ref().map(|fd| fd.as_fd())
     }
