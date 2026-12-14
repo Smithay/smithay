@@ -473,7 +473,8 @@ pub trait XwmHandler {
     }
     /// Window requests to be made sticky.
     ///
-    /// This is usually used to indicate that the window should be shown on all workspaces.
+    /// If the compositor supports virtual desktops and panning, the surface should be kept in the
+    /// same spot on the monitor when panning.
     fn stick_request(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
     }
