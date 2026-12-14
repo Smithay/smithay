@@ -275,6 +275,7 @@ mod atoms {
             _NET_WM_SYNC_REQUEST,
             _NET_WM_SYNC_REQUEST_COUNTER,
             _NET_SHOWING_DESKTOP,
+            _NET_WM_DESKTOP,
             _NET_SUPPORTING_WM_CHECK,
             _XSETTINGS_SETTINGS,
             _XWAYLAND_ALLOW_COMMITS,
@@ -497,6 +498,11 @@ pub trait XwmHandler {
     /// Window no longer indicates it requires the user's attention.
     fn undemands_attention_request(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
+    }
+
+    /// Window requests to be moved to the specified space.
+    fn space_assignment_request(&mut self, xwm: XwmId, window: X11Surface, assignment: SpaceAssignment) {
+        let _ = (xwm, window, assignment);
     }
 
     /// Window requests to be resized.
@@ -917,6 +923,7 @@ impl X11Wm {
             atoms._NET_WM_STATE_STICKY,
             atoms._NET_WM_STATE_DEMANDS_ATTENTION,
             atoms._NET_ACTIVE_WINDOW,
+            atoms._NET_WM_DESKTOP,
             atoms._NET_WM_MOVERESIZE,
             atoms._NET_CLIENT_LIST,
             atoms._NET_CLIENT_LIST_STACKING,
@@ -1699,6 +1706,10 @@ where
                         }
                     }
 
+                    // Read initial _NET_WM_DESKTOP set by the client before mapping.  The client
+                    // can set this to request which workspace it should first appear on.
+                    surface.update_net_wm_desktop()?;
+
                     if let Ok(Some(hints)) = WmHints::get(&*conn, win)?.reply_unchecked() {
                         let mut state = surface.state.lock().unwrap();
                         if matches!(hints.initial_state, Some(WmHintsState::Iconic)) {
@@ -1924,6 +1935,10 @@ where
                             xwm.atoms.WM_STATE,
                             &[0 /*WithdrawnState*/, 0 /*WINDOW_NONE*/],
                         )?;
+
+                        // When withdrawing a window, the EWMH spec says the WM should unset
+                        // _NET_WM_DESKTOP to support legacy applications that may re-use windows.
+                        conn.delete_property(n.window, xwm.atoms._NET_WM_DESKTOP)?;
                     }
                 }
                 drop(_guard);
@@ -2716,6 +2731,18 @@ where
                     if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
                         drop(_guard);
                         state.active_window_request(xwm_id, surface, timestamp, currently_active_window);
+                    }
+                }
+                x if x == xwm.atoms._NET_WM_DESKTOP => {
+                    let data = msg.data.as_data32();
+                    if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
+                        let assignment = if data[0] == SPACE_ASSIGNMENT_ALL {
+                            SpaceAssignment::All
+                        } else {
+                            SpaceAssignment::Single(data[0])
+                        };
+                        drop(_guard);
+                        state.space_assignment_request(xwm_id, surface, assignment);
                     }
                 }
                 x if x == xwm.atoms.WM_PROTOCOLS => {
