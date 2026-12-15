@@ -1938,7 +1938,7 @@ where
 
                         // When withdrawing a window, the EWMH spec says the WM should unset
                         // _NET_WM_DESKTOP to support legacy applications that may re-use windows.
-                        conn.delete_property(n.window, xwm.atoms._NET_WM_DESKTOP)?;
+                        surface.set_space_assignment(None)?;
                     }
                 }
                 drop(_guard);
