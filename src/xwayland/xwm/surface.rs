@@ -177,7 +177,7 @@ pub(crate) struct SharedSurfaceState {
     motif_hints: MwmHints,
     window_type: Vec<Atom>,
     pub(crate) opacity: Option<u32>,
-    space_assignment: SpaceAssignment,
+    space_assignment: Option<SpaceAssignment>,
     opaque_region: Option<RegionAttributes>,
     opaque_region_dirty: bool,
     frame_extents: FrameExtents<i32, Physical>,
@@ -386,7 +386,7 @@ impl X11Surface {
                 motif_hints: MwmHints::default(),
                 window_type: Vec::new(),
                 opacity: None,
-                space_assignment: SpaceAssignment::Single(0),
+                space_assignment: None,
                 opaque_region: None,
                 opaque_region_dirty: true,
                 frame_extents: Default::default(),
@@ -1303,7 +1303,10 @@ impl X11Surface {
     }
 
     /// Returns which space the window is on.
-    pub fn space_assignment(&self) -> SpaceAssignment {
+    ///
+    /// This can also be read at map time to see which space the client has requested the window
+    /// initially be shown on.
+    pub fn space_assignment(&self) -> Option<SpaceAssignment> {
         self.state.lock().unwrap().space_assignment
     }
 
@@ -1472,20 +1475,24 @@ impl X11Surface {
         Ok(())
     }
 
-    /// Sets which space the window is on.
-    pub fn set_space_assignment(&self, assignment: SpaceAssignment) -> Result<(), ConnectionError> {
+    /// Sets which space the window is on, or `None` to unset.
+    pub fn set_space_assignment(&self, assignment: Option<SpaceAssignment>) -> Result<(), ConnectionError> {
         if let Some(conn) = self.conn.upgrade() {
-            let val = match assignment {
-                SpaceAssignment::Single(val) => val,
-                SpaceAssignment::All => SPACE_ASSIGNMENT_ALL,
-            };
-            conn.change_property32(
-                PropMode::REPLACE,
-                self.window,
-                self.atoms._NET_WM_DESKTOP,
-                AtomEnum::CARDINAL,
-                &[val],
-            )?;
+            if let Some(assignment) = assignment {
+                let val = match assignment {
+                    SpaceAssignment::Single(val) => val,
+                    SpaceAssignment::All => SPACE_ASSIGNMENT_ALL,
+                };
+                conn.change_property32(
+                    PropMode::REPLACE,
+                    self.window,
+                    self.atoms._NET_WM_DESKTOP,
+                    AtomEnum::CARDINAL,
+                    &[val],
+                )?;
+            } else {
+                conn.delete_property(self.window, self.atoms._NET_WM_DESKTOP)?;
+            }
             conn.flush()?;
             self.state.lock().unwrap().space_assignment = assignment;
             Ok(())
@@ -1784,9 +1791,9 @@ impl X11Surface {
 
     pub(super) fn update_net_wm_desktop(&self) -> Result<(), ConnectionError> {
         let space_assignment = match self.read_window_property_u32(self.atoms._NET_WM_DESKTOP)? {
-            Some(SPACE_ASSIGNMENT_ALL) => SpaceAssignment::All,
-            Some(val) => SpaceAssignment::Single(val),
-            None => SpaceAssignment::Single(0),
+            Some(SPACE_ASSIGNMENT_ALL) => Some(SpaceAssignment::All),
+            Some(val) => Some(SpaceAssignment::Single(val)),
+            None => None,
         };
         self.state.lock().unwrap().space_assignment = space_assignment;
         Ok(())
