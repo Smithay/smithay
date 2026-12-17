@@ -31,7 +31,7 @@
 //! # }
 //!
 //! impl DrmLeaseHandler for State {
-//!   fn drm_lease_state(&mut self, node: DrmNode) -> &mut DrmLeaseState { &mut self.drm_lease_state }
+//!   fn drm_lease_state(&mut self, node: DrmNode) -> Option<&mut DrmLeaseState> { Some(&mut self.drm_lease_state) }
 //!   fn lease_request(&mut self, node: DrmNode, request: DrmLeaseRequest) -> Result<DrmLeaseBuilder, LeaseRejected> {
 //!      let device = self.get_device_for_node(&node);
 //!      let mut builder = DrmLeaseBuilder::new(device);
@@ -303,8 +303,9 @@ impl LeaseRejected {
 
 /// Handler trait for drm leasing from the compositor.
 pub trait DrmLeaseHandler {
-    /// Returns a mutable reference to the [`DrmLeaseState`] delegate type
-    fn drm_lease_state(&mut self, node: DrmNode) -> &mut DrmLeaseState;
+    /// Returns a mutable reference to the [`DrmLeaseState`] delegate type,
+    /// or `None` once the device of `node` is gone
+    fn drm_lease_state(&mut self, node: DrmNode) -> Option<&mut DrmLeaseState>;
     /// A client has issued a new request.
     ///
     /// The request only contains connectors and the compositor is lease any resources it may seem fit.
@@ -680,8 +681,11 @@ where
         resource: New<wp_drm_lease_device_v1::WpDrmLeaseDeviceV1>,
         data_init: &mut DataInit<'_, D>,
     ) {
-        let drm_lease_state = state.drm_lease_state(self.node);
         let wp_drm_lease_device = data_init.init(resource, DrmLeaseDeviceData { node: self.node });
+        let Some(drm_lease_state) = state.drm_lease_state(self.node) else {
+            wp_drm_lease_device.released();
+            return;
+        };
 
         let Ok(fd) = get_non_master_fd(&self.path) else {
             // nothing we can do
@@ -738,10 +742,11 @@ where
                 );
             }
             wp_drm_lease_device_v1::Request::Release => {
-                let drm_lease_state = state.drm_lease_state(self.node);
-                drm_lease_state
-                    .known_lease_devices
-                    .retain(|device| device != resource);
+                if let Some(drm_lease_state) = state.drm_lease_state(self.node) {
+                    drm_lease_state
+                        .known_lease_devices
+                        .retain(|device| device != resource);
+                }
                 resource.released();
             }
             _ => {}
@@ -776,7 +781,9 @@ where
         _client: wayland_server::backend::ClientId,
         resource: &wp_drm_lease_connector_v1::WpDrmLeaseConnectorV1,
     ) {
-        let drm_lease_state = state.drm_lease_state(self.node);
+        let Some(drm_lease_state) = state.drm_lease_state(self.node) else {
+            return;
+        };
         drm_lease_state.connectors.iter_mut().for_each(|connector| {
             connector.known_instances.retain(|obj| obj != resource);
         });
@@ -801,7 +808,17 @@ where
                 self.connectors.lock().unwrap().push(connector);
             }
             wp_drm_lease_request_v1::Request::Submit { id } => {
-                let drm_lease_state = state.drm_lease_state(self.node);
+                let Some(drm_lease_state) = state.drm_lease_state(self.node) else {
+                    let lease_obj = data_init.init(
+                        id,
+                        DrmLeaseData {
+                            id: 0,
+                            node: self.node,
+                        },
+                    );
+                    lease_obj.finished();
+                    return;
+                };
 
                 let mut connector_handles = Vec::new();
                 for connector in &*self.connectors.lock().unwrap() {
@@ -862,9 +879,10 @@ where
                                 revoked: lease.revoked.clone(),
                             };
 
-                            let drm_lease_state = state.drm_lease_state(self.node);
-                            drm_lease_state.suspend_internal(Some(&lease.connectors));
-                            drm_lease_state.active_leases.push(lease_ref);
+                            if let Some(drm_lease_state) = state.drm_lease_state(self.node) {
+                                drm_lease_state.suspend_internal(Some(&lease.connectors));
+                                drm_lease_state.active_leases.push(lease_ref);
+                            }
 
                             state.new_active_lease(self.node, lease);
                         }
@@ -921,7 +939,9 @@ where
         _client: wayland_server::backend::ClientId,
         _resource: &wp_drm_lease_v1::WpDrmLeaseV1,
     ) {
-        let drm_lease_state = state.drm_lease_state(self.node);
+        let Some(drm_lease_state) = state.drm_lease_state(self.node) else {
+            return;
+        };
         if let Some(lease_ref) = drm_lease_state.remove_lease::<D>(self.id) {
             state.lease_destroyed(self.node, lease_ref.lease_id.get());
         }
