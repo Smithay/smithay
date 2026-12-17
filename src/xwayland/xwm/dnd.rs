@@ -945,7 +945,7 @@ impl<D: XwmHandler + SeatHandler> DndFocus<D> for X11Surface {
         location: Point<f64, Logical>,
         _serial: &Serial,
     ) -> Option<Self::OfferData<S>> {
-        let xwm_id = self.xwm_id()?;
+        let xwm_id = self.xwm_id().filter(|id| id.is_alive())?;
         let xwm = data.xwm_state(xwm_id);
 
         if source.is_client_local(&xwm_id) {
@@ -1097,7 +1097,9 @@ impl<D: XwmHandler + SeatHandler> DndFocus<D> for X11Surface {
             state.preferred_action
         };
 
-        let Some(xwm_id) = self.xwm_id() else { return };
+        let Some(xwm_id) = self.xwm_id().filter(|id| id.is_alive()) else {
+            return;
+        };
         let xwm = data.xwm_state(xwm_id);
         let location = (self.last_configure().loc + location.to_i32_round())
             .to_client_precise_round::<_, i32>(xwm.client_scale.load(Ordering::Acquire));
@@ -1122,7 +1124,9 @@ impl<D: XwmHandler + SeatHandler> DndFocus<D> for X11Surface {
     }
 
     fn leave<S: Source>(&self, data: &mut D, offer: Option<&mut XwmOfferData<S>>, _seat: &Seat<D>) {
-        let Some(xwm_id) = self.xwm_id() else { return };
+        let Some(xwm_id) = self.xwm_id().filter(|id| id.is_alive()) else {
+            return;
+        };
         let Some(offer) = offer else {
             // remap the proxy
             trace!("XDND grab left X11Surface, remapping proxy");
@@ -1172,7 +1176,9 @@ impl<D: XwmHandler + SeatHandler> DndFocus<D> for X11Surface {
     }
 
     fn drop<S: Source>(&self, data: &mut D, offer: Option<&mut XwmOfferData<S>>, _seat: &Seat<D>) {
-        let Some(xwm_id) = self.xwm_id() else { return };
+        let Some(xwm_id) = self.xwm_id().filter(|id| id.is_alive()) else {
+            return;
+        };
         let xwm = data.xwm_state(xwm_id);
 
         let Some(offer) = offer else {
