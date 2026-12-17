@@ -322,6 +322,12 @@ const XSYNC_REQUIRED_MINOR_VERSION: u8 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct XwmId(usize);
 
+impl XwmId {
+    fn is_alive(self) -> bool {
+        xwm_id::contains(self.0)
+    }
+}
+
 /// Window asks to be re-stacked
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reorder {
@@ -2062,6 +2068,9 @@ where
                             .insert_source(
                                 Generic::new(fd, Interest::WRITE, Mode::Level),
                                 move |_, fd, data| {
+                                    if !xwm_id.is_alive() {
+                                        return Ok(PostAction::Remove);
+                                    }
                                     let xwm = data.xwm_state(xwm_id);
                                     let conn = &xwm.conn;
                                     let atoms = &xwm.atoms;
@@ -2266,6 +2275,9 @@ where
                         let token = loop_handle.insert_source(
                             Generic::new(recv_fd, Interest::READ, Mode::Level),
                             move |_, fd, data| {
+                                if !xwm_id.is_alive() {
+                                    return Ok(PostAction::Remove);
+                                }
                                 let xwm = data.xwm_state(xwm_id);
                                 let selection = match atom {
                                     x if x == xwm.atoms.CLIPBOARD => &mut xwm.clipboard,
