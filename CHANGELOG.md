@@ -175,6 +175,11 @@ empty to swallow it (which grabs that swallow key presses in `input` should like
 
 ### Additions
 
+- `DrmCompositor::update_cursor_location` moves the cursor plane of the frame rendered
+  but not queued yet, and of the frame waiting in the queue behind a pending one,
+  without rendering again. A compositor that renders ahead of time can call it right
+  before the queued frame is submitted, so the cursor shows its latest position.
+
 - `TouchHandle::last_down` gives the serial of the last `wl_touch.down` sent to
   a client, similar to `PointerHandle::last_enter`, so that compositors can
   accept xdg-activation tokens created after a tap. anvil now does.
