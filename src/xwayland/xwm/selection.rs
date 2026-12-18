@@ -286,15 +286,6 @@ pub fn read_selection_callback(
     transfer.source_data.extend_from_slice(&buf[..len]);
     if transfer.source_data.len() >= INCR_CHUNK_SIZE {
         if !transfer.incr {
-            let mask = conn
-                .get_window_attributes(transfer.request.requestor)?
-                .reply()?
-                .your_event_mask;
-            conn.change_window_attributes(
-                transfer.request.requestor,
-                &x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
-                    .event_mask(mask | EventMask::PROPERTY_CHANGE),
-            )?;
             // start incr transfer
             trace!(
                 requestor = transfer.request.requestor,
