@@ -166,6 +166,13 @@ while using input handle methods that don't affect the grab.) As a result there 
 - `PointerInnerHandle::current_pressed` now returns `Vec<u32>` instead of `&[u32]`
 - `TabletToolInnerHandle::current_pressed` now returns `Vec<u32>` instead of `&[u32]`
 
+`KeyboardTarget` has a new required method `key_repeat`, called for compositor-side key repeats
+(`wl_keyboard` version 10). If you don't care about compositor-side repeat, it can be left empty.
+
+`KeyboardGrab` has a new required method `input_repeat`, called for compositor-side key repeats.
+Call `KeyboardInnerHandle::input_repeat` to forward the repeat to the focused client, or leave it
+empty to swallow it (which grabs that swallow key presses in `input` should likely do).
+
 ### Additions
 
 - `TouchHandle::last_down` gives the serial of the last `wl_touch.down` sent to
@@ -367,6 +374,9 @@ blocking the compositor while they resume.
 calls `create_frame` while the session still has an active frame, as the protocol requires. Previously
 the request was accepted and the extra frame was silently added to the session.
 
+`DrmCompositor` no longer panics with "Lost track of cursor device" when mapping the cursor buffer
+fails (e.g. with `ENOMEM`). The cursor plane is skipped for that frame instead.
+
 ## 0.7.0
 
 ### Breaking changes
@@ -395,6 +405,8 @@ If `import_node` is `None` direct-scanout of client-buffers won't be used.
 -fn GbmFramebufferExporter::new(gbm: Device<A>) -> Self
 +fn GbmFramebufferExporter::new(gbm: Device<A>, import_node: Option<DrmNode>) -> Self
 ```
+
+`TabletSeat` is now stored in thread-safe user-data and can be accessed from other threads.
 
 ### Additions
 

@@ -17,8 +17,9 @@ use wayland_protocols::wp::pointer_constraints::zv1::server::{
     zwp_pointer_constraints_v1::{self, Lifetime, ZwpPointerConstraintsV1},
 };
 use wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum, backend::GlobalId,
-    protocol::wl_surface::WlSurface,
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+    backend::{GlobalId, ObjectId},
+    protocol::{wl_region::WlRegion, wl_surface::WlSurface},
 };
 
 use super::compositor::{self, RegionAttributes};
@@ -193,6 +194,43 @@ impl<D: SeatHandler + PointerConstraintsHandler + 'static> PointerConstraintRef<
 }
 
 impl PointerConstraint {
+    fn locked(
+        handle: ZwpLockedPointerV1,
+        lifetime: WEnum<Lifetime>,
+        region: Option<RegionAttributes>,
+    ) -> Self {
+        Self::Locked(LockedPointer {
+            handle,
+            region: region.clone(),
+            pending_region: region,
+            lifetime,
+            cursor_position_hint: None,
+            pending_cursor_position_hint: None,
+            active: AtomicBool::new(false),
+        })
+    }
+
+    fn confined(
+        handle: ZwpConfinedPointerV1,
+        lifetime: WEnum<Lifetime>,
+        region: Option<RegionAttributes>,
+    ) -> Self {
+        Self::Confined(ConfinedPointer {
+            handle,
+            region: region.clone(),
+            pending_region: region,
+            lifetime,
+            active: AtomicBool::new(false),
+        })
+    }
+
+    fn id(&self) -> ObjectId {
+        match self {
+            PointerConstraint::Confined(confined) => confined.handle.id(),
+            PointerConstraint::Locked(locked) => locked.handle.id(),
+        }
+    }
+
     /// Constraint is active
     pub fn is_active(&self) -> bool {
         match self {
@@ -336,16 +374,63 @@ fn with_constraint_data<
     })
 }
 
-/// Add constraint for surface, or raise protocol error if one exists
+/// Access the constraint for `(surface, pointer)` only when it matches `constraint_id`.
+fn with_matching_constraint<
+    D: SeatHandler + 'static,
+    T,
+    F: FnOnce(hash_map::OccupiedEntry<'_, PointerHandle<D>, PointerConstraint>) -> T,
+>(
+    surface: &WlSurface,
+    pointer: &PointerHandle<D>,
+    constraint_id: &ObjectId,
+    f: F,
+) -> Option<T> {
+    with_constraint_data::<D, _, _>(surface, |data| match data?.constraints.entry(pointer.clone()) {
+        hash_map::Entry::Occupied(entry) if entry.get().id() == *constraint_id => Some(f(entry)),
+        _ => None,
+    })
+}
+
+fn set_region<D: SeatHandler + 'static>(
+    surface: &WlSurface,
+    pointer: &PointerHandle<D>,
+    id: &ObjectId,
+    region: Option<&WlRegion>,
+) {
+    with_matching_constraint(surface, pointer, id, |entry| {
+        let pending = match entry.into_mut() {
+            PointerConstraint::Confined(c) => &mut c.pending_region,
+            PointerConstraint::Locked(c) => &mut c.pending_region,
+        };
+        *pending = region.map(compositor::get_region_attributes);
+    });
+}
+
+fn set_cursor_position_hint<D: SeatHandler + 'static>(
+    surface: &WlSurface,
+    pointer: &PointerHandle<D>,
+    id: &ObjectId,
+    hint: Point<f64, Logical>,
+) {
+    with_matching_constraint(surface, pointer, id, |entry| {
+        if let PointerConstraint::Locked(locked) = entry.into_mut() {
+            locked.pending_cursor_position_hint = Some(hint);
+        }
+    });
+}
+
+/// Add constraint for surface, or raise protocol error if one exists.
 fn add_constraint<D: SeatHandler + PointerConstraintsHandler + 'static>(
+    state: &mut D,
     pointer_constraints: &ZwpPointerConstraintsV1,
     surface: &WlSurface,
     pointer: &PointerHandle<D>,
     constraint: PointerConstraint,
 ) {
-    let mut added = false;
+    let mut data_added = false;
+    let mut inserted = false;
     compositor::with_states(surface, |states| {
-        added = states.data_map.insert_if_missing_threadsafe(|| {
+        data_added = states.data_map.insert_if_missing_threadsafe(|| {
             Mutex::new(PointerConstraintData::<D> {
                 constraints: HashMap::new(),
             })
@@ -353,18 +438,23 @@ fn add_constraint<D: SeatHandler + PointerConstraintsHandler + 'static>(
         let data = states.data_map.get::<Mutex<PointerConstraintData<D>>>().unwrap();
         let mut data = data.lock().unwrap();
 
-        if data.constraints.contains_key(pointer) {
-            pointer_constraints.post_error(
-                zwp_pointer_constraints_v1::Error::AlreadyConstrained,
-                "pointer constraint already exists for surface and seat",
-            );
-        } else {
+        if !data.constraints.contains_key(pointer) {
             data.constraints.insert(pointer.clone(), constraint);
+            inserted = true;
         }
     });
 
-    if added {
+    if data_added {
         compositor::add_post_commit_hook(surface, commit_hook::<D>);
+    }
+
+    if inserted {
+        state.new_constraint(surface, pointer);
+    } else {
+        pointer_constraints.post_error(
+            zwp_pointer_constraints_v1::Error::AlreadyConstrained,
+            "pointer constraint already exists for surface and seat",
+        );
     }
 }
 
@@ -372,17 +462,11 @@ fn remove_constraint<D: SeatHandler + PointerConstraintsHandler + 'static>(
     state: &mut D,
     surface: &WlSurface,
     pointer: &PointerHandle<D>,
+    constraint_id: &ObjectId,
 ) {
-    let is_removed = with_constraint_data::<D, _, _>(surface, |data| {
-        if let Some(data) = data {
-            if let Some(constraint) = data.constraints.remove(pointer) {
-                return Some(constraint);
-            }
-        }
-        None
-    });
-
-    if let Some(constraint) = is_removed {
+    if let Some(constraint) =
+        with_matching_constraint(surface, pointer, constraint_id, |entry| entry.remove())
+    {
         state.remove_constraint(surface, pointer, ConstraintRemove::Destroyed(constraint));
     }
 }
@@ -424,20 +508,12 @@ where
                 if let Some(arc) = arc.upgrade() {
                     let pointer = PointerHandle { arc };
                     add_constraint(
+                        state,
                         pointer_constraints,
                         &surface,
                         &pointer,
-                        PointerConstraint::Locked(LockedPointer {
-                            handle,
-                            region: region.clone(),
-                            pending_region: region,
-                            lifetime,
-                            cursor_position_hint: None,
-                            pending_cursor_position_hint: None,
-                            active: AtomicBool::new(false),
-                        }),
+                        PointerConstraint::locked(handle, lifetime, region),
                     );
-                    state.new_constraint(&surface, &pointer);
                 }
             }
             zwp_pointer_constraints_v1::Request::ConfinePointer {
@@ -459,18 +535,12 @@ where
                 if let Some(arc) = arc.upgrade() {
                     let pointer = PointerHandle { arc };
                     add_constraint(
+                        state,
                         pointer_constraints,
                         &surface,
                         &pointer,
-                        PointerConstraint::Confined(ConfinedPointer {
-                            handle,
-                            region: region.clone(),
-                            pending_region: region,
-                            lifetime,
-                            active: AtomicBool::new(false),
-                        }),
+                        PointerConstraint::confined(handle, lifetime, region),
                     );
-                    state.new_constraint(&surface, &pointer);
                 }
             }
             zwp_pointer_constraints_v1::Request::Destroy => {}
@@ -505,7 +575,7 @@ where
         &self,
         _state: &mut D,
         _client: &wayland_server::Client,
-        _confined_pointer: &ZwpConfinedPointerV1,
+        confined_pointer: &ZwpConfinedPointerV1,
         request: zwp_confined_pointer_v1::Request,
         _dh: &DisplayHandle,
         _data_init: &mut wayland_server::DataInit<'_, D>,
@@ -516,13 +586,7 @@ where
 
         match request {
             zwp_confined_pointer_v1::Request::SetRegion { region } => {
-                with_pointer_constraint(&self.surface, pointer, |constraint| {
-                    if let Some(PointerConstraint::Confined(confined)) =
-                        constraint.map(|x| x.entry.into_mut())
-                    {
-                        confined.pending_region = region.as_ref().map(compositor::get_region_attributes);
-                    }
-                });
+                set_region(&self.surface, pointer, &confined_pointer.id(), region.as_ref());
             }
             zwp_confined_pointer_v1::Request::Destroy => {}
             _ => unreachable!(),
@@ -533,13 +597,13 @@ where
         &self,
         state: &mut D,
         _client: wayland_server::backend::ClientId,
-        _resource: &ZwpConfinedPointerV1,
+        resource: &ZwpConfinedPointerV1,
     ) {
         let Some(pointer) = &self.arc.upgrade().map(|arc| PointerHandle { arc }) else {
             return;
         };
 
-        remove_constraint(state, &self.surface, pointer);
+        remove_constraint(state, &self.surface, pointer, &resource.id());
     }
 }
 
@@ -553,7 +617,7 @@ where
         &self,
         _state: &mut D,
         _client: &wayland_server::Client,
-        _locked_pointer: &ZwpLockedPointerV1,
+        locked_pointer: &ZwpLockedPointerV1,
         request: zwp_locked_pointer_v1::Request,
         _dh: &DisplayHandle,
         _data_init: &mut wayland_server::DataInit<'_, D>,
@@ -564,18 +628,15 @@ where
 
         match request {
             zwp_locked_pointer_v1::Request::SetCursorPositionHint { surface_x, surface_y } => {
-                with_pointer_constraint(&self.surface, pointer, |constraint| {
-                    if let Some(PointerConstraint::Locked(locked)) = constraint.map(|x| x.entry.into_mut()) {
-                        locked.pending_cursor_position_hint = Some((surface_x, surface_y).into());
-                    }
-                });
+                set_cursor_position_hint(
+                    &self.surface,
+                    pointer,
+                    &locked_pointer.id(),
+                    (surface_x, surface_y).into(),
+                );
             }
             zwp_locked_pointer_v1::Request::SetRegion { region } => {
-                with_pointer_constraint(&self.surface, pointer, |constraint| {
-                    if let Some(PointerConstraint::Locked(locked)) = constraint.map(|x| x.entry.into_mut()) {
-                        locked.pending_region = region.as_ref().map(compositor::get_region_attributes);
-                    }
-                });
+                set_region(&self.surface, pointer, &locked_pointer.id(), region.as_ref());
             }
             zwp_locked_pointer_v1::Request::Destroy => {}
             _ => unreachable!(),
@@ -586,12 +647,196 @@ where
         &self,
         state: &mut D,
         _client: wayland_server::backend::ClientId,
-        _resource: &ZwpLockedPointerV1,
+        resource: &ZwpLockedPointerV1,
     ) {
         let Some(pointer) = &self.arc.upgrade().map(|arc| PointerHandle { arc }) else {
             return;
         };
 
-        remove_constraint(state, &self.surface, pointer);
+        remove_constraint(state, &self.surface, pointer, &resource.id());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::SeatState;
+    use DisconnectReason::ProtocolError;
+    use compositor::{CompositorClientState, CompositorHandler, CompositorState, SurfaceUserData};
+    use std::{os::unix::net::UnixStream, sync::Arc};
+    use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+    use zwp_pointer_constraints_v1::Error::AlreadyConstrained;
+
+    #[derive(Default)]
+    struct TestClientData {
+        compositor: CompositorClientState,
+        on_disconnect: Mutex<Option<(WlSurface, PointerHandle<TestState>)>>,
+        disconnect_check: Mutex<Option<(bool, bool)>>,
+    }
+
+    impl ClientData for TestClientData {
+        fn disconnected(&self, _: ClientId, reason: DisconnectReason) {
+            if let Some((surface, pointer)) = self.on_disconnect.lock().unwrap().take() {
+                let unlocked = surface
+                    .data::<SurfaceUserData>()
+                    .unwrap()
+                    .inner
+                    .try_lock()
+                    .is_ok();
+                if unlocked {
+                    with_pointer_constraint(&surface, &pointer, |_| ());
+                }
+                let matched = matches!(reason, ProtocolError(e) if e.code == AlreadyConstrained as u32);
+                *self.disconnect_check.lock().unwrap() = Some((unlocked, matched));
+            }
+        }
+    }
+
+    struct TestState {
+        compositor: CompositorState,
+        seat: SeatState<Self>,
+        new_constraints: usize,
+        destroyed: Vec<ObjectId>,
+        manager: ZwpPointerConstraintsV1,
+        surface: WlSurface,
+        pointer: PointerHandle<Self>,
+    }
+
+    impl CompositorHandler for TestState {
+        fn compositor_state(&mut self) -> &mut CompositorState {
+            &mut self.compositor
+        }
+        fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+            &client.get_data::<TestClientData>().unwrap().compositor
+        }
+        fn commit(&mut self, _: &WlSurface) {}
+    }
+    impl SeatHandler for TestState {
+        type KeyboardFocus = WlSurface;
+        type PointerFocus = WlSurface;
+        type TouchFocus = WlSurface;
+        fn seat_state(&mut self) -> &mut SeatState<Self> {
+            &mut self.seat
+        }
+    }
+    impl PointerConstraintsHandler for TestState {
+        fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+            assert!(
+                surface
+                    .data::<SurfaceUserData>()
+                    .unwrap()
+                    .inner
+                    .try_lock()
+                    .is_ok()
+            );
+            assert!(with_pointer_constraint(surface, pointer, |c| c.is_some()));
+            self.new_constraints += 1;
+        }
+        fn remove_constraint(&mut self, _: &WlSurface, _: &PointerHandle<Self>, reason: ConstraintRemove) {
+            if let ConstraintRemove::Destroyed(c) = reason {
+                self.destroyed.push(c.id());
+            }
+        }
+    }
+    crate::delegate_dispatch2!(TestState);
+
+    impl TestState {
+        fn with_client(test: impl FnOnce(&mut Self, &Client, &mut DisplayHandle, &UnixStream)) {
+            let mut display = wayland_server::Display::new().unwrap();
+            let mut dh = display.handle();
+            let (server, peer) = UnixStream::pair().unwrap();
+            let data = Arc::new(TestClientData::default());
+            let client = dh.insert_client(server, data).unwrap();
+            let mut state = Self {
+                compositor: CompositorState::new::<Self>(&dh),
+                seat: SeatState::new(),
+                new_constraints: 0,
+                destroyed: Vec::new(),
+                manager: client.create_resource::<_, _, Self>(&dh, 1, GlobalData).unwrap(),
+                surface: SurfaceUserData::test_surface::<Self>(&client, &dh),
+                pointer: PointerHandle::new(),
+            };
+            test(&mut state, &client, &mut dh, &peer);
+            drop(peer);
+            display.dispatch_clients(&mut state).unwrap();
+        }
+
+        fn add(&mut self, client: &Client, dh: &DisplayHandle, locked: bool) -> ObjectId {
+            let surface = self.surface.clone();
+            let arc = Arc::downgrade(&self.pointer.arc);
+            let data = PointerConstraintUserData { surface, arc };
+            let lifetime = WEnum::Value(Lifetime::Oneshot);
+            let region = Some(RegionAttributes::default());
+            let constraint = if locked {
+                let lock = client.create_resource::<_, _, Self>(dh, 1, data).unwrap();
+                PointerConstraint::locked(lock, lifetime, region)
+            } else {
+                let confine = client.create_resource::<_, _, Self>(dh, 1, data).unwrap();
+                PointerConstraint::confined(confine, lifetime, region)
+            };
+            let id = constraint.id();
+            let (surface, pointer) = (&self.surface.clone(), &self.pointer.clone());
+            add_constraint(self, &self.manager.clone(), surface, pointer, constraint);
+            id
+        }
+    }
+
+    #[test]
+    fn defunct_oneshot_leaves_replacement_untouched() {
+        for (old_locked, new_locked) in [(true, true), (false, false), (false, true), (true, false)] {
+            TestState::with_client(|state, client, dh, _| {
+                let backend = dh.backend_handle();
+                let (surface, pointer) = (&state.surface.clone(), &state.pointer.clone());
+                let stale = state.add(client, dh, old_locked);
+                with_pointer_constraint(surface, pointer, |c| {
+                    let c = c.unwrap();
+                    c.activate();
+                    c.deactivate();
+                });
+                let live = state.add(client, dh, new_locked);
+                for (id, locked) in [(&stale, old_locked), (&live, new_locked)] {
+                    set_region(surface, pointer, id, None);
+                    let hint = (5., 6.).into();
+                    if locked {
+                        set_cursor_position_hint(surface, pointer, id, hint);
+                    }
+                    commit_hook(state, dh, surface);
+                    with_pointer_constraint(surface, pointer, |c| {
+                        let c = c.unwrap();
+                        assert_eq!(c.id(), live);
+                        assert_eq!(c.region().is_none(), *id == live);
+                        if let PointerConstraint::Locked(lock) = &*c {
+                            assert_eq!(lock.cursor_position_hint(), (*id == live).then_some(hint));
+                        }
+                    });
+                    let resource = backend.get_object_data(id.clone()).unwrap();
+                    resource.destroyed(&backend, state, client.id(), id.clone());
+                    assert_eq!(state.destroyed.len(), usize::from(*id == live));
+                }
+                assert_eq!(state.destroyed, [live]);
+                assert!(with_pointer_constraint(surface, pointer, |c| c.is_none()));
+            });
+        }
+    }
+
+    #[test]
+    fn duplicate_preserves_original_and_posts_error_after_unlocking() {
+        TestState::with_client(|state, client, dh, peer| {
+            let id = state.add(client, dh, true);
+            assert_eq!(state.new_constraints, 1);
+            let data = client.get_data::<TestClientData>().unwrap();
+            *data.on_disconnect.lock().unwrap() = Some((state.surface.clone(), state.pointer.clone()));
+            state.add(client, dh, false);
+            assert_eq!(state.new_constraints, 1);
+            dh.flush_clients().unwrap();
+            // The protocol error is the only event sent to this client.
+            assert!(rustix::io::ioctl_fionread(peer).unwrap() > 0);
+            if let Some((unlocked, matched)) = *data.disconnect_check.lock().unwrap() {
+                assert!(unlocked, "surface mutex held during post_error");
+                assert!(matched, "expected AlreadyConstrained protocol error");
+            }
+            let live = with_pointer_constraint(&state.surface, &state.pointer, |c| c.unwrap().id());
+            assert_eq!(live, id);
+        });
     }
 }

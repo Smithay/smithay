@@ -20,6 +20,7 @@
 
 use std::io::Error as IoError;
 use std::mem;
+use std::os::unix::io::{AsFd, BorrowedFd};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,10 +36,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
     event::{ButtonSource, ElementState, PointerKind, PointerSource, WindowEvent},
-    event_loop::{
-        ActiveEventLoop, EventLoop,
-        pump_events::{EventLoopExtPumpEvents, PumpStatus},
-    },
+    event_loop::{ActiveEventLoop, EventLoop, pump_events::PumpStatus},
     window::{Window as WinitWindow, WindowAttributes, WindowId},
 };
 
@@ -62,6 +60,15 @@ use crate::{
 mod input;
 
 pub use self::input::*;
+
+#[derive(Debug)]
+struct EventLoopAsFd(EventLoop);
+
+impl AsFd for EventLoopAsFd {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd_ext().unwrap().as_fd()
+    }
+}
 
 /// Create a new [`WinitGraphicsBackend`], which implements the
 /// [`Renderer`](crate::backend::renderer::Renderer) trait and a corresponding [`WinitEventLoop`].
@@ -129,7 +136,7 @@ where
     };
     let mut initial_events = Vec::new();
     while window_event_loop_inner.window.is_none() {
-        event_loop.pump_app_events(
+        event_loop.pump_events_ext().unwrap().pump_app_events(
             None,
             &mut WinitEventLoopApp {
                 inner: &mut window_event_loop_inner,
@@ -156,7 +163,7 @@ where
     drop(_guard);
 
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
-    let event_loop = Generic::new(event_loop, Interest::READ, calloop::Mode::Level);
+    let event_loop = Generic::new(EventLoopAsFd(event_loop), Interest::READ, calloop::Mode::Level);
 
     Ok((
         winit_graphics_backend,
@@ -454,7 +461,7 @@ pub struct WinitEventLoop {
     fake_token: Option<Token>,
     initial_events: Vec<WinitEvent>,
     pending_events: Vec<WinitEvent>,
-    event_loop: Generic<EventLoop>,
+    event_loop: Generic<EventLoopAsFd>,
     span: tracing::Span,
 }
 
@@ -484,7 +491,7 @@ impl WinitEventLoop {
         // SAFETY: we don't drop event loop ourselves.
         let event_loop = unsafe { self.event_loop.get_mut() };
 
-        event_loop.pump_app_events(
+        event_loop.0.pump_events_ext().unwrap().pump_app_events(
             Some(Duration::ZERO),
             &mut WinitEventLoopApp {
                 inner: &mut self.inner,

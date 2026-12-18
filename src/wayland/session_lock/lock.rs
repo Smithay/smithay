@@ -3,12 +3,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::output::{Output, WeakOutput};
 use crate::wayland::compositor::SurfaceAttributes;
 use crate::wayland::compositor::{self, BufferAssignment};
 use _session_lock::ext_session_lock_surface_v1::ExtSessionLockSurfaceV1;
 use _session_lock::ext_session_lock_v1::{Error, ExtSessionLockV1, Request};
 use wayland_protocols::ext::session_lock::v1::server::{self as _session_lock};
-use wayland_server::protocol::wl_output::WlOutput;
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource};
 
 use crate::wayland::Dispatch2;
@@ -22,7 +22,7 @@ const LOCK_SURFACE_ROLE: &str = "ext_session_lock_surface_v1";
 #[derive(Debug)]
 pub struct SessionLockState {
     pub(super) done: Arc<AtomicBool>,
-    locked_outputs: Mutex<Vec<WlOutput>>,
+    locked_outputs: Arc<Mutex<Vec<WeakOutput>>>,
 }
 
 impl SessionLockState {
@@ -57,15 +57,6 @@ where
                     return;
                 }
 
-                // Ensure output is not already locked.
-                let mut locked_outputs = self.locked_outputs.lock().unwrap();
-                if locked_outputs.contains(&output) {
-                    lock.post_error(Error::DuplicateOutput, "Output is already locked.");
-                    return;
-                }
-                locked_outputs.push(output.clone());
-                drop(locked_outputs);
-
                 // Ensure surface has no existing buffers attached.
                 let has_buffer = compositor::with_states(&surface, |states| {
                     let cached = &states.cached_state;
@@ -79,9 +70,23 @@ where
                     return;
                 }
 
+                let weak_output = Output::from_resource(&output).map(|o| o.downgrade());
+                let output_present = weak_output.is_some();
+                if let Some(weak_output) = &weak_output {
+                    // Ensure output is not already locked.
+                    let mut locked_outputs = self.locked_outputs.lock().unwrap();
+                    if locked_outputs.contains(weak_output) {
+                        lock.post_error(Error::DuplicateOutput, "Output is already locked.");
+                        return;
+                    }
+                    locked_outputs.push(weak_output.clone());
+                }
+
                 let data = ExtLockSurfaceUserData {
                     surface: surface.downgrade(),
                     done: Arc::clone(&self.done),
+                    output: weak_output,
+                    locked_outputs: Arc::clone(&self.locked_outputs),
                 };
                 let lock_surface = data_init.init(id, data);
 
@@ -106,9 +111,12 @@ where
                 compositor::add_pre_commit_hook::<D, _>(&surface, LockSurface::pre_commit_hook);
 
                 if !self.done.load(Ordering::Acquire) {
-                    // Call compositor handler.
                     let lock_surface = LockSurface::new(lock.clone(), surface, lock_surface);
-                    state.new_surface(lock_surface.clone(), output);
+
+                    if output_present {
+                        // Call compositor handler, only if the output is still present.
+                        state.new_surface(lock_surface.clone(), output);
+                    }
 
                     // Send initial configure when the interface is bound.
                     lock_surface.send_configure();

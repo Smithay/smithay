@@ -5,6 +5,7 @@
 use calloop::{
     EventSource, Interest, Mode, Poll, PostAction, Readiness, Token, TokenFactory, generic::Generic,
 };
+use rustix::fs::{FileType, fstat};
 use std::{
     io,
     os::unix::{
@@ -24,6 +25,15 @@ pub struct SecurityContextListenerSource {
 
 impl SecurityContextListenerSource {
     pub(super) fn new(listen_fd: UnixListener, close_fd: OwnedFd) -> io::Result<Self> {
+        if !matches!(
+            FileType::from_raw_mode(fstat(&close_fd)?.st_mode),
+            FileType::Fifo | FileType::Socket
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "close_fd is neither a pipe nor a socket",
+            ));
+        }
         listen_fd.set_nonblocking(true)?;
         let listen_fd = Generic::new(listen_fd, Interest::READ, Mode::Level);
         // close_fd.set_nonblocking(true);
