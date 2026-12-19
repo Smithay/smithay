@@ -77,7 +77,7 @@ impl ListeningSocketSource {
     }
 
     /// Creates a new listening socket with the specified name.
-    pub fn with_name(name: &str) -> Result<ListeningSocketSource, BindError> {
+    pub fn with_name<S: AsRef<OsStr>>(name: S) -> Result<ListeningSocketSource, BindError> {
         let socket = ListeningSocket::bind(name)?;
         info!(name = ?socket.socket_name(), "Created new socket");
 
