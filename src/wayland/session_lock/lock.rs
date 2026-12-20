@@ -135,6 +135,8 @@ where
                 // Ensure session is not locked.
                 if state.lock_state().lock_status.lock().unwrap().is_locked_by(lock) {
                     lock.post_error(Error::InvalidDestroy, "Cannot destroy session lock while locked.");
+                } else if !self.done.swap(true, Ordering::AcqRel) {
+                    state.lock_destroyed(lock);
                 }
             }
             _ => unreachable!(),

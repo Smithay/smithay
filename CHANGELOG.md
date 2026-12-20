@@ -137,6 +137,10 @@ box minus the surface's frame extents.
 time. `LockSurface::ext_session_lock` has been added to allow the compositor to disambiguate, and associate lock surfaces
 with the correct lock instance.
 
+`SessionLockHandler` has a new required item, `lock_destroyed`, that notifies when the locker client intentionally destroys
+the lock instance before the compositor has confirmed the lock with `SessionLocker::lock()`.  Compositors must clean up any
+state associated with the in-progress lock and revert to the unlocked state.
+
 `backend::input` and `input` now use `backend::input::InputTime` for timestamps instead of `u32` or `u64`. `InputTime::now()`
 is used for timestamps for synthesized events.
 
