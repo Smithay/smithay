@@ -602,15 +602,19 @@ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
                         (self.callback)(WinitEvent::Input(event));
                     }
                     PointerSource::Touch { finger_id, force: _ } => {
+                        let time = self.timestamp();
                         let event = InputEvent::TouchMotion {
                             event: WinitTouchMovedEvent {
-                                time: self.timestamp(),
+                                time,
                                 position: relative_position,
                                 global_position: position,
                                 id: finger_id.into_raw() as u64,
                             },
                         };
                         (self.callback)(WinitEvent::Input(event));
+                        (self.callback)(WinitEvent::Input(InputEvent::TouchFrame {
+                            event: WinitTouchFrameEvent { time },
+                        }));
                     }
                     // TODO Handle tablet events
                     PointerSource::TabletTool { .. } => {}
@@ -647,12 +651,13 @@ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
                     }
                     ButtonSource::Touch { finger_id, force: _ } => match state {
                         ElementState::Pressed => {
+                            let time = self.timestamp();
                             let size = window.surface_size();
                             let x = position.x / size.width as f64;
                             let y = position.y / size.width as f64;
                             let event = InputEvent::TouchDown {
                                 event: WinitTouchStartedEvent {
-                                    time: self.timestamp(),
+                                    time,
                                     global_position: position,
                                     position: RelativePosition::new(x, y),
                                     id: finger_id.into_raw() as u64,
@@ -660,14 +665,18 @@ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
                             };
 
                             (self.callback)(WinitEvent::Input(event));
+                            (self.callback)(WinitEvent::Input(InputEvent::TouchFrame {
+                                event: WinitTouchFrameEvent { time },
+                            }));
                         }
                         ElementState::Released => {
+                            let time = self.timestamp();
                             let size = window.surface_size();
                             let x = position.x / size.width as f64;
                             let y = position.y / size.width as f64;
                             let event = InputEvent::TouchMotion {
                                 event: WinitTouchMovedEvent {
-                                    time: self.timestamp(),
+                                    time,
                                     position: RelativePosition::new(x, y),
                                     global_position: position,
                                     id: finger_id.into_raw() as u64,
@@ -677,12 +686,15 @@ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
 
                             let event = InputEvent::TouchUp {
                                 event: WinitTouchEndedEvent {
-                                    time: self.timestamp(),
+                                    time,
                                     id: finger_id.into_raw() as u64,
                                 },
                             };
 
                             (self.callback)(WinitEvent::Input(event));
+                            (self.callback)(WinitEvent::Input(InputEvent::TouchFrame {
+                                event: WinitTouchFrameEvent { time },
+                            }));
                         }
                     },
                     // TODO Handle tablet events
