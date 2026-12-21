@@ -10,10 +10,9 @@ use crate::backend::input::{
     DeviceCapability, Event, GestureBeginEvent, GestureEndEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
     GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent, InputBackend, InputTime, KeyState,
     KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent, PointerMotionAbsoluteEvent,
-    ProximityState, TabletToolAxisEvent, TabletToolButtonEvent, TabletToolCapabilities,
-    TabletToolDescriptor, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
-    TabletToolTipState, TabletToolType, TouchCancelEvent, TouchDownEvent, TouchEvent,
-    TouchMotionEvent, TouchSlot, TouchUpEvent, UnusedEvent,
+    ProximityState, TabletToolAxisEvent, TabletToolButtonEvent, TabletToolCapabilities, TabletToolDescriptor,
+    TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState, TabletToolType,
+    TouchCancelEvent, TouchDownEvent, TouchEvent, TouchMotionEvent, TouchSlot, TouchUpEvent, UnusedEvent,
 };
 use winit::event::TabletToolKind;
 
@@ -532,7 +531,7 @@ impl RelativePosition {
 }
 
 #[derive(Debug, Clone)]
-pub struct WinitTabletToolBase {
+pub(crate) struct WinitTabletToolBase {
     pub(crate) time: InputTime,
     pub(crate) position: RelativePosition,
     pub(crate) global_position: PhysicalPosition<f64>,
@@ -557,21 +556,25 @@ fn map_winit_tool_type(kind: TabletToolKind) -> TabletToolType {
     }
 }
 
+/// Winit-Backend specific event for tablet tool axis updates.
 #[derive(Debug, Clone)]
 pub struct WinitTabletToolAxisEvent(pub(crate) WinitTabletToolBase);
 
+/// Winit-Backend specific event for tablet tool proximity changes.
 #[derive(Debug, Clone)]
 pub struct WinitTabletToolProximityEvent {
     pub(crate) base: WinitTabletToolBase,
     pub(crate) state: ProximityState,
 }
 
+/// Winit-Backend specific event for tablet tool tip state changes.
 #[derive(Debug, Clone)]
 pub struct WinitTabletToolTipEvent {
     pub(crate) base: WinitTabletToolBase,
     pub(crate) tip_state: TabletToolTipState,
 }
 
+/// Winit-Backend specific event for tablet tool button presses and releases.
 #[derive(Debug, Clone)]
 pub struct WinitTabletToolButtonEvent {
     pub(crate) base: WinitTabletToolBase,
