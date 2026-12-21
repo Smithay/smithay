@@ -556,25 +556,25 @@ fn map_winit_tool_type(kind: TabletToolKind) -> TabletToolType {
     }
 }
 
-/// Winit-Backend specific event for tablet tool axis updates.
+/// Winit-Backend internal event wrapping `winit`'s types into a [`TabletToolAxisEvent`]
 #[derive(Debug, Clone)]
 pub struct WinitTabletToolAxisEvent(pub(crate) WinitTabletToolBase);
 
-/// Winit-Backend specific event for tablet tool proximity changes.
+/// Winit-Backend internal event wrapping `winit`'s types into a [`TabletToolProximityEvent`]
 #[derive(Debug, Clone)]
 pub struct WinitTabletToolProximityEvent {
     pub(crate) base: WinitTabletToolBase,
     pub(crate) state: ProximityState,
 }
 
-/// Winit-Backend specific event for tablet tool tip state changes.
+/// Winit-Backend internal event wrapping `winit`'s types into a [`TabletToolTipEvent`]
 #[derive(Debug, Clone)]
 pub struct WinitTabletToolTipEvent {
     pub(crate) base: WinitTabletToolBase,
     pub(crate) tip_state: TabletToolTipState,
 }
 
-/// Winit-Backend specific event for tablet tool button presses and releases.
+/// Winit-Backend internal event wrapping `winit`'s types into a [`TabletToolButtonEvent`]
 #[derive(Debug, Clone)]
 pub struct WinitTabletToolButtonEvent {
     pub(crate) base: WinitTabletToolBase,
