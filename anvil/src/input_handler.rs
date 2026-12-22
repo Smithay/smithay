@@ -800,6 +800,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 location: pos,
                 serial,
                 time: evt.time(),
+                warp: false,
             },
         );
         pointer.frame(self);
@@ -853,6 +854,7 @@ impl AnvilState<UdevData> {
                                 location,
                                 serial: SCOUNTER.next_serial(),
                                 time: InputTime::now(),
+                                warp: true,
                             },
                         );
                         pointer.frame(self);
@@ -891,6 +893,7 @@ impl AnvilState<UdevData> {
                                 location: pointer_location,
                                 serial: SCOUNTER.next_serial(),
                                 time: InputTime::now(),
+                                warp: true,
                             },
                         );
                         pointer.frame(self);
@@ -930,6 +933,7 @@ impl AnvilState<UdevData> {
                                 location: pointer_location,
                                 serial: SCOUNTER.next_serial(),
                                 time: InputTime::now(),
+                                warp: true,
                             },
                         );
                         pointer.frame(self);
@@ -1102,6 +1106,7 @@ impl AnvilState<UdevData> {
                 location: pointer_location,
                 serial,
                 time: evt.time(),
+                warp: false,
             },
         );
         pointer.frame(self);
@@ -1158,6 +1163,7 @@ impl AnvilState<UdevData> {
                 location: pointer_location,
                 serial,
                 time: evt.time(),
+                warp: false,
             },
         );
         pointer.frame(self);
@@ -1179,6 +1185,7 @@ impl AnvilState<UdevData> {
                     location: pointer_location,
                     serial: SCOUNTER.next_serial(),
                     time,
+                    warp: false,
                 },
             );
 
@@ -1237,6 +1244,7 @@ impl AnvilState<UdevData> {
                     location: pointer_location,
                     serial: SCOUNTER.next_serial(),
                     time: evt.time(),
+                    warp: false,
                 },
             );
             pointer.frame(self);

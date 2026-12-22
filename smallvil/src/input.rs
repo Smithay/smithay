@@ -50,6 +50,7 @@ impl Smallvil {
                         location: pos,
                         serial,
                         time: event.time(),
+                        warp: false,
                     },
                 );
                 pointer.frame(self);

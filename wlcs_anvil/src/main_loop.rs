@@ -227,6 +227,7 @@ fn handle_event(event: WlcsEvent, state: &mut AnvilState<TestState>) {
                     location,
                     serial,
                     time,
+                    warp: false,
                 },
             );
             ptr.frame(state);
@@ -244,6 +245,7 @@ fn handle_event(event: WlcsEvent, state: &mut AnvilState<TestState>) {
                     location: pointer_location,
                     serial,
                     time,
+                    warp: false,
                 },
             );
             ptr.relative_motion(

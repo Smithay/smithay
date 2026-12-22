@@ -782,6 +782,7 @@ impl<D: SeatHandler + 'static> PointerInternal<D> {
                     location,
                     serial,
                     time: InputTime::now(),
+                    warp: false,
                 },
             );
         }
@@ -807,6 +808,7 @@ impl<D: SeatHandler + 'static> PointerInternal<D> {
                     location,
                     serial,
                     time,
+                    warp: false,
                 },
             );
         }
@@ -825,6 +827,7 @@ impl<D: SeatHandler + 'static> PointerInternal<D> {
                 location: event.location - loc,
                 serial: event.serial,
                 time: event.time,
+                warp: event.warp,
             };
             let old_focus = self.focus.replace((focus.clone(), loc));
             match (focus, old_focus) {
@@ -926,6 +929,8 @@ pub struct MotionEvent {
     pub serial: Serial,
     /// Timestamp of the event, with microsecond granularity
     pub time: InputTime,
+    /// Whether the location changed for a reason other than input device motion
+    pub warp: bool,
 }
 
 /// Relative pointer motion event

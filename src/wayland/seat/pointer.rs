@@ -126,7 +126,11 @@ impl WlPointerHandle {
                 .client_scale
                 .load(Ordering::Acquire);
             let location = event.location.to_client(client_scale);
-            ptr.motion(event.time.millis(), location.x, location.y);
+            if event.warp && ptr.version() >= 11 {
+                ptr.warp(location.x, location.y);
+            } else {
+                ptr.motion(event.time.millis(), location.x, location.y);
+            }
         })
     }
 
