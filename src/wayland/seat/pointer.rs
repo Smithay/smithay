@@ -61,9 +61,21 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
     }
 }
 
+/// Frame can be either of motion/enter kind or warp kind, never both at the same time
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum FrameKind {
+    #[default]
+    Empty,
+    /// For `wl_pointer.enter` and `wl_pointer.motion`
+    Motion,
+    /// For `wl_pointer.warp`
+    Warp,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct WlPointerHandle {
     pub(crate) last_enter: Mutex<Option<Serial>>,
+    frame_kind: Mutex<FrameKind>,
     known_pointers: Mutex<Vec<Weak<WlPointer>>>,
 }
 
@@ -95,6 +107,7 @@ impl WlPointerHandle {
 
     fn enter<D: SeatHandler + 'static>(&self, surface: &WlSurface, event: &MotionEvent) {
         *self.last_enter.lock().unwrap() = Some(event.serial);
+        self.handle_frame_kind(surface, FrameKind::Motion);
 
         self.for_each_focused_pointer(surface, |ptr| {
             let client_scale = ptr
@@ -116,9 +129,19 @@ impl WlPointerHandle {
         });
 
         *self.last_enter.lock().unwrap() = None;
+        *self.frame_kind.lock().unwrap() = FrameKind::Empty;
     }
 
     fn motion<D: SeatHandler + 'static>(&self, surface: &WlSurface, event: &MotionEvent) {
+        self.handle_frame_kind(
+            surface,
+            if event.warp {
+                FrameKind::Warp
+            } else {
+                FrameKind::Motion
+            },
+        );
+
         self.for_each_focused_pointer(surface, |ptr| {
             let client_scale = ptr
                 .data::<PointerUserData<D>>()
@@ -246,7 +269,28 @@ impl WlPointerHandle {
         })
     }
 
+    /// Ends the frame if FrameKind has changed
+    fn handle_frame_kind(&self, surface: &WlSurface, content: FrameKind) {
+        let previous = std::mem::replace(&mut *self.frame_kind.lock().unwrap(), content);
+
+        if previous == FrameKind::Empty {
+            return;
+        }
+
+        if previous != content {
+            self.for_each_focused_pointer(surface, |ptr| {
+                if ptr.version() >= 11 {
+                    ptr.frame();
+                } else {
+                    // Older versions receive warps as motion, so there never is a conflict
+                }
+            });
+        }
+    }
+
     fn frame(&self, surface: &WlSurface) {
+        *self.frame_kind.lock().unwrap() = FrameKind::Empty;
+
         self.for_each_focused_pointer(surface, |ptr| {
             if ptr.version() >= 5 {
                 ptr.frame();
