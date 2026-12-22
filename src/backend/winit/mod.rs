@@ -768,6 +768,12 @@ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
                             };
                             (self.callback)(WinitEvent::Input(event));
                         }
+                        other => {
+                            const BTN_STYLUS: u32 = 0x14b;
+                            const BTN_STYLUS2: u32 = 0x14c;
+                            let linux_btn = match other {
+                                TabletToolButton::Barrel => BTN_STYLUS,
+                                TabletToolButton::Other(1) => BTN_STYLUS2,
                                 TabletToolButton::Other(code) => code as u32,
                                 TabletToolButton::Contact => unreachable!(),
                             };
@@ -791,7 +797,6 @@ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
                                 },
                             };
                             (self.callback)(WinitEvent::Input(event));
->>>>>>> upstream/master
                         }
                     }
                 }
