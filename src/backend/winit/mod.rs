@@ -37,8 +37,8 @@ use winit::{
     dpi::LogicalSize,
     dpi::PhysicalPosition,
     event::{
-        ButtonSource, DeviceEvent, DeviceId, ElementState, PointerKind, PointerSource,
-        TabletToolButton, TabletToolData, TabletToolKind, WindowEvent,
+        ButtonSource, DeviceEvent, DeviceId, ElementState, PointerKind, PointerSource, TabletToolButton,
+        TabletToolData, TabletToolKind, WindowEvent,
     },
     event_loop::{ActiveEventLoop, EventLoop, pump_events::PumpStatus},
     window::{Window as WinitWindow, WindowAttributes, WindowId},
