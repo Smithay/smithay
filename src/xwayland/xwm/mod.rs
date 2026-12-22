@@ -1591,6 +1591,11 @@ where
 
             let attrs = conn.get_window_attributes(n.window)?.reply()?;
             if attrs.class != WindowClass::INPUT_OUTPUT {
+                xwm.conn.change_window_attributes(
+                    n.window,
+                    &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+                )?;
+                xwm.conn.flush()?;
                 return Ok(());
             }
 
