@@ -10,10 +10,16 @@ use crate::backend::input::{
     DeviceCapability, Event, GestureBeginEvent, GestureEndEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
     GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent, InputBackend, InputTime, KeyState,
     KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent, PointerMotionAbsoluteEvent,
-    TouchCancelEvent, TouchDownEvent, TouchEvent, TouchMotionEvent, TouchSlot, TouchUpEvent, UnusedEvent,
+    PointerMotionEvent, TouchCancelEvent, TouchDownEvent, TouchEvent, TouchMotionEvent, TouchSlot,
+    TouchUpEvent, UnusedEvent,
 };
 
 /// Marker used to define the `InputBackend` types for the winit backend.
+///
+/// Note that host platforms may emit both [`InputEvent::PointerMotionAbsolute`](super::InputEvent::PointerMotionAbsolute)
+/// and [`InputEvent::PointerMotion`](super::InputEvent::PointerMotion) events simultaneously
+/// (e.g. Wayland `wl_pointer::motion` alongside `zwp_relative_pointer_v1::relative_motion`).
+/// Downstream compositors should filter or select between them according to their pointer lock state.
 #[derive(Debug)]
 pub struct WinitInput;
 
@@ -79,6 +85,41 @@ impl KeyboardKeyEvent<WinitInput> for WinitKeyboardInputEvent {
 
     fn count(&self) -> u32 {
         self.count
+    }
+}
+
+/// Winit-Backend internal event wrapping `winit`'s types into a [`PointerMotionEvent`]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WinitMouseRelativeMovedEvent {
+    pub(crate) time: InputTime,
+    pub(crate) delta: (f64, f64),
+}
+
+impl Event<WinitInput> for WinitMouseRelativeMovedEvent {
+    fn time(&self) -> InputTime {
+        self.time
+    }
+
+    fn device(&self) -> WinitVirtualDevice {
+        WinitVirtualDevice
+    }
+}
+
+impl PointerMotionEvent<WinitInput> for WinitMouseRelativeMovedEvent {
+    fn delta_x(&self) -> f64 {
+        self.delta.0
+    }
+
+    fn delta_y(&self) -> f64 {
+        self.delta.1
+    }
+
+    fn delta_x_unaccel(&self) -> f64 {
+        self.delta.0
+    }
+
+    fn delta_y_unaccel(&self) -> f64 {
+        self.delta.1
     }
 }
 
@@ -531,7 +572,7 @@ impl InputBackend for WinitInput {
     type KeyboardKeyEvent = WinitKeyboardInputEvent;
     type PointerAxisEvent = WinitMouseWheelEvent;
     type PointerButtonEvent = WinitMouseInputEvent;
-    type PointerMotionEvent = UnusedEvent;
+    type PointerMotionEvent = WinitMouseRelativeMovedEvent;
     type PointerMotionAbsoluteEvent = WinitMouseMovedEvent;
 
     type GestureSwipeBeginEvent = UnusedEvent;

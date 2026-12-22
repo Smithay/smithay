@@ -35,7 +35,7 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ButtonSource, ElementState, PointerKind, PointerSource, WindowEvent},
+    event::{ButtonSource, DeviceEvent, DeviceId, ElementState, PointerKind, PointerSource, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop, pump_events::PumpStatus},
     window::{Window as WinitWindow, WindowAttributes, WindowId},
 };
@@ -790,6 +790,23 @@ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
                 (self.callback)(WinitEvent::Input(event));
             }
             _ => (),
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &dyn ActiveEventLoop,
+        _device_id: Option<DeviceId>,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::PointerMotion { delta } = event {
+            let event = InputEvent::PointerMotion {
+                event: WinitMouseRelativeMovedEvent {
+                    time: self.timestamp(),
+                    delta,
+                },
+            };
+            (self.callback)(WinitEvent::Input(event));
         }
     }
 }
