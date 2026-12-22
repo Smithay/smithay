@@ -1966,6 +1966,18 @@ impl PopupSurface {
     ) {
         let _span = trace_span!("xdg-popup pre-commit", surface = %surface.id()).entered();
 
+        // A client may destroy its xdg_popup and keep committing the wl_surface: GTK 4 does,
+        // attaching a null buffer when it hides a popover. The destroy reset the role data,
+        // parent included, and there is no xdg_popup left to check or to post an error on.
+        if !state
+            .xdg_shell_state()
+            .known_popups
+            .iter()
+            .any(|popup| popup.wl_surface == *surface)
+        {
+            return;
+        }
+
         let res = compositor::with_states(surface, |states| {
             let mut role = states
                 .data_map
