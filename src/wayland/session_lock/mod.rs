@@ -8,6 +8,7 @@
 //! implement the [`SessionLockHandler`], as shown in this example:
 //!
 //! ```
+//! use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
 //! use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 //! use smithay::wayland::session_lock::{
 //!     LockSurface, SessionLockManagerState, SessionLockHandler, SessionLocker,
@@ -40,6 +41,10 @@
 //!
 //!     fn new_surface(&mut self, _surface: LockSurface, _output: WlOutput) {
 //!         // Display `LockSurface` on `WlOutput`.
+//!     }
+//!
+//!     fn lock_destroyed(&mut self, _lock: &ExtSessionLockV1) {
+//!         // Drop any associated `SessionLocker` instance and return to the unlocked state.
 //!     }
 //! }
 //!
@@ -204,6 +209,15 @@ pub trait SessionLockHandler {
 
     /// A surface has acknowledged a configure serial.
     fn ack_configure(&mut self, _surface: WlSurface, _configure: LockSurfaceConfigure) {}
+
+    /// Unconfirmed lock object was explicitly destroyed by the client.
+    ///
+    /// The client intentionally destroyed its session lock object before the compositor confirmed
+    /// the lock with [`SessionLocker::lock()`].
+    ///
+    /// The compositor must drop any pending [`SessionLocker`] instance and should return to the
+    /// unlocked state.
+    fn lock_destroyed(&mut self, lock: &ExtSessionLockV1);
 }
 
 /// Manage session locking.
@@ -219,9 +233,10 @@ pub struct SessionLocker {
 impl Drop for SessionLocker {
     fn drop(&mut self) {
         // If the session wasn't locked, we notify clients about the failure.
-        if let Some(lock) = self.lock.take() {
+        if let Some(lock) = self.lock.take()
+            && !self.done.swap(true, Ordering::AcqRel)
+        {
             lock.finished();
-            self.done.store(true, Ordering::Release);
         }
     }
 }
@@ -242,7 +257,9 @@ impl SessionLocker {
 
     /// Notify the client that the session lock was successful.
     pub fn lock(mut self) {
-        if let Some(lock) = self.lock.take() {
+        if let Some(lock) = self.lock.take()
+            && !self.done.load(Ordering::Acquire)
+        {
             *self.lock_status.lock().unwrap() = LockStatus::Locked(lock.clone());
             lock.locked();
         }

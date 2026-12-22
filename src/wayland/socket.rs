@@ -49,7 +49,7 @@ use std::{ffi::OsStr, io, os::unix::net::UnixStream};
 use calloop::{
     EventSource, Interest, Mode, Poll, PostAction, Readiness, Token, TokenFactory, generic::Generic,
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use wayland_server::{BindError, ListeningSocket};
 
 /// A Wayland listening socket event source.
@@ -77,7 +77,7 @@ impl ListeningSocketSource {
     }
 
     /// Creates a new listening socket with the specified name.
-    pub fn with_name(name: &str) -> Result<ListeningSocketSource, BindError> {
+    pub fn with_name<S: AsRef<OsStr>>(name: S) -> Result<ListeningSocketSource, BindError> {
         let socket = ListeningSocket::bind(name)?;
         info!(name = ?socket.socket_name(), "Created new socket");
 
@@ -112,9 +112,18 @@ impl EventSource for ListeningSocketSource {
         F: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
     {
         self.socket.process_events(readiness, token, |_, socket| {
-            while let Some(client) = socket.accept()? {
-                debug!(socket = ?socket.socket_name(), client = ?client, "New client connected");
-                callback(client, &mut ());
+            loop {
+                match socket.accept() {
+                    Ok(Some(client)) => {
+                        debug!(socket = ?socket.socket_name(), client = ?client, "New client connected");
+                        callback(client, &mut ());
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        warn!(socket = ?socket.socket_name(), ?err, "Failed to accept a new client");
+                        break;
+                    }
+                }
             }
 
             Ok(PostAction::Continue)
