@@ -12,7 +12,8 @@ use crate::backend::input::{
     KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent, PointerMotionAbsoluteEvent,
     ProximityState, TabletToolAxisEvent, TabletToolButtonEvent, TabletToolCapabilities, TabletToolDescriptor,
     TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState, TabletToolType,
-    TouchCancelEvent, TouchDownEvent, TouchEvent, TouchMotionEvent, TouchSlot, TouchUpEvent, UnusedEvent,
+    TouchCancelEvent, TouchDownEvent, TouchEvent, TouchFrameEvent, TouchMotionEvent, TouchSlot, TouchUpEvent,
+    UnusedEvent,
 };
 use winit::event::TabletToolKind;
 
@@ -355,6 +356,24 @@ impl TouchEvent<WinitInput> for WinitTouchCancelledEvent {
         Some(self.id as u32).into()
     }
 }
+
+/// Winit-Backend internal event wrapping `winit`'s types into a [`TouchFrameEvent`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WinitTouchFrameEvent {
+    pub(crate) time: InputTime,
+}
+
+impl Event<WinitInput> for WinitTouchFrameEvent {
+    fn time(&self) -> InputTime {
+        self.time
+    }
+
+    fn device(&self) -> WinitVirtualDevice {
+        WinitVirtualDevice
+    }
+}
+
+impl TouchFrameEvent<WinitInput> for WinitTouchFrameEvent {}
 
 /// Winit-Backend internal event wrapping `winit`'s types into a [`GesturePinchBeginEvent`]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -753,7 +772,7 @@ impl InputBackend for WinitInput {
     type TouchUpEvent = WinitTouchEndedEvent;
     type TouchMotionEvent = WinitTouchMovedEvent;
     type TouchCancelEvent = WinitTouchCancelledEvent;
-    type TouchFrameEvent = UnusedEvent;
+    type TouchFrameEvent = WinitTouchFrameEvent;
     type TabletToolAxisEvent = WinitTabletToolAxisEvent;
     type TabletToolProximityEvent = WinitTabletToolProximityEvent;
     type TabletToolTipEvent = WinitTabletToolTipEvent;
