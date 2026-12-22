@@ -63,6 +63,16 @@ where
                             client = ?client,
                             "denying setting selection by a non-focused client"
                         );
+                        // Tell the client its source was not accepted, otherwise it assumes it
+                        // owns the selection. A reused source may still be the live selection.
+                        if let Some(source) = source.as_ref().filter(|source| {
+                            !handler
+                                .primary_selection_state()
+                                .used_sources
+                                .contains_key(*source)
+                        }) {
+                            source.cancelled();
+                        }
                         return;
                     }
                 };
