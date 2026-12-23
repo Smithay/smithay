@@ -602,7 +602,7 @@ impl DataDeviceState {
 /// A simple action chooser for DnD negotiation
 ///
 /// If the preferred action is available, it'll pick it. Otherwise, it'll pick the first
-/// available in the following order: Ask, Copy, Move.
+/// available in the following order: Copy, Move, Ask.
 pub fn default_action_chooser(available: WlDndAction, preferred: WlDndAction) -> WlDndAction {
     // if the preferred action is valid (a single action) and in the available actions, use it
     // otherwise, follow a fallback strategy
@@ -610,12 +610,12 @@ pub fn default_action_chooser(available: WlDndAction, preferred: WlDndAction) ->
         && available.contains(preferred)
     {
         preferred
-    } else if available.contains(WlDndAction::Ask) {
-        WlDndAction::Ask
     } else if available.contains(WlDndAction::Copy) {
         WlDndAction::Copy
     } else if available.contains(WlDndAction::Move) {
         WlDndAction::Move
+    } else if available.contains(WlDndAction::Ask) {
+        WlDndAction::Ask
     } else {
         WlDndAction::empty()
     }
