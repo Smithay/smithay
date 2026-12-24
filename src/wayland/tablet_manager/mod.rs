@@ -173,9 +173,8 @@ where
                 let seat = Seat::<D>::from_resource(&seat).unwrap();
 
                 let user_data = seat.user_data();
-                user_data.insert_if_missing(TabletSeat::<D>::default);
+                let handle = user_data.get_or_insert_threadsafe(TabletSeat::<D>::default);
 
-                let handle = user_data.get::<TabletSeat<D>>().unwrap();
                 let instance = data_init.init(
                     tablet_seat,
                     TabletSeatUserData {

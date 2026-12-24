@@ -275,6 +275,7 @@ mod atoms {
             _NET_WM_SYNC_REQUEST,
             _NET_WM_SYNC_REQUEST_COUNTER,
             _NET_SHOWING_DESKTOP,
+            _NET_WM_DESKTOP,
             _NET_SUPPORTING_WM_CHECK,
             _XSETTINGS_SETTINGS,
             _XWAYLAND_ALLOW_COMMITS,
@@ -320,6 +321,12 @@ const XSYNC_REQUIRED_MINOR_VERSION: u8 = 1;
 /// Id of an X11 WM
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct XwmId(usize);
+
+impl XwmId {
+    fn is_alive(self) -> bool {
+        xwm_id::contains(self.0)
+    }
+}
 
 /// Window asks to be re-stacked
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -473,7 +480,8 @@ pub trait XwmHandler {
     }
     /// Window requests to be made sticky.
     ///
-    /// This is usually used to indicate that the window should be shown on all workspaces.
+    /// If the compositor supports virtual desktops and panning, the surface should be kept in the
+    /// same spot on the monitor when panning.
     fn stick_request(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
     }
@@ -496,6 +504,11 @@ pub trait XwmHandler {
     /// Window no longer indicates it requires the user's attention.
     fn undemands_attention_request(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
+    }
+
+    /// Window requests to be moved to the specified space.
+    fn space_assignment_request(&mut self, xwm: XwmId, window: X11Surface, assignment: SpaceAssignment) {
+        let _ = (xwm, window, assignment);
     }
 
     /// Window requests to be resized.
@@ -916,6 +929,7 @@ impl X11Wm {
             atoms._NET_WM_STATE_STICKY,
             atoms._NET_WM_STATE_DEMANDS_ATTENTION,
             atoms._NET_ACTIVE_WINDOW,
+            atoms._NET_WM_DESKTOP,
             atoms._NET_WM_MOVERESIZE,
             atoms._NET_CLIENT_LIST,
             atoms._NET_CLIENT_LIST_STACKING,
@@ -1438,12 +1452,11 @@ impl X11Wm {
             .output;
         let Some(output) = output else {
             if current_primary != x11rb::NONE {
-                let cookie = self
-                    .conn
+                self.conn
                     .randr_set_output_primary(self.screen.root, x11rb::NONE)?;
-                self.sequences_to_ignore
-                    .push(Reverse(cookie.sequence_number() as u16));
+                self.conn.flush()?;
             }
+            self.randr_primary = x11rb::NONE;
             return Ok(());
         };
 
@@ -1461,10 +1474,10 @@ impl X11Wm {
             if name == output.name() {
                 // we got our output
                 if output_xid != current_primary {
-                    let cookie = self.conn.randr_set_output_primary(self.screen.root, output_xid)?;
-                    self.sequences_to_ignore
-                        .push(Reverse(cookie.sequence_number() as u16));
+                    self.conn.randr_set_output_primary(self.screen.root, output_xid)?;
+                    self.conn.flush()?;
                 }
+                self.randr_primary = output_xid;
                 return Ok(());
             }
         }
@@ -1699,6 +1712,10 @@ where
                         }
                     }
 
+                    // Read initial _NET_WM_DESKTOP set by the client before mapping.  The client
+                    // can set this to request which workspace it should first appear on.
+                    surface.update_net_wm_desktop()?;
+
                     if let Ok(Some(hints)) = WmHints::get(&*conn, win)?.reply_unchecked() {
                         let mut state = surface.state.lock().unwrap();
                         if matches!(hints.initial_state, Some(WmHintsState::Iconic)) {
@@ -1924,6 +1941,11 @@ where
                             xwm.atoms.WM_STATE,
                             &[0 /*WithdrawnState*/, 0 /*WINDOW_NONE*/],
                         )?;
+
+                        // When withdrawing a window, the EWMH spec says the WM should unset
+                        // _NET_WM_DESKTOP to support legacy applications that may re-use windows.
+                        drop(state);
+                        surface.set_space_assignment(None)?;
                     }
                 }
                 drop(_guard);
@@ -2047,6 +2069,9 @@ where
                             .insert_source(
                                 Generic::new(fd, Interest::WRITE, Mode::Level),
                                 move |_, fd, data| {
+                                    if !xwm_id.is_alive() {
+                                        return Ok(PostAction::Remove);
+                                    }
                                     let xwm = data.xwm_state(xwm_id);
                                     let conn = &xwm.conn;
                                     let atoms = &xwm.atoms;
@@ -2251,6 +2276,9 @@ where
                         let token = loop_handle.insert_source(
                             Generic::new(recv_fd, Interest::READ, Mode::Level),
                             move |_, fd, data| {
+                                if !xwm_id.is_alive() {
+                                    return Ok(PostAction::Remove);
+                                }
                                 let xwm = data.xwm_state(xwm_id);
                                 let selection = match atom {
                                     x if x == xwm.atoms.CLIPBOARD => &mut xwm.clipboard,
@@ -2716,6 +2744,18 @@ where
                     if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
                         drop(_guard);
                         state.active_window_request(xwm_id, surface, timestamp, currently_active_window);
+                    }
+                }
+                x if x == xwm.atoms._NET_WM_DESKTOP => {
+                    let data = msg.data.as_data32();
+                    if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == msg.window).cloned() {
+                        let assignment = if data[0] == SPACE_ASSIGNMENT_ALL {
+                            SpaceAssignment::All
+                        } else {
+                            SpaceAssignment::Single(data[0])
+                        };
+                        drop(_guard);
+                        state.space_assignment_request(xwm_id, surface, assignment);
                     }
                 }
                 x if x == xwm.atoms.WM_PROTOCOLS => {

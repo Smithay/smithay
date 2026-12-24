@@ -118,6 +118,23 @@ where
             });
     }
 
+    fn input_repeat(
+        &mut self,
+        data: &mut D,
+        handle: &mut KeyboardInnerHandle<'_, D>,
+        keycode: Keycode,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        // Unlike wl_keyboard, zwp_input_method_keyboard_grab_v2 has no compositor-side repeat.
+        // Pass repeats through only when the input method is inactive, just like key presses.
+        let inner = self.inner.lock().unwrap();
+        if !inner.text_input_handle.has_active_text_input() {
+            drop(inner);
+            handle.input_repeat(data, keycode, serial, time);
+        }
+    }
+
     fn set_focus(
         &mut self,
         data: &mut D,

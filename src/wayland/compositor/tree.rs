@@ -417,6 +417,11 @@ impl PrivateSurfaceData {
     ///
     /// Fails if `relative_to` is not a sibling or parent of `surface`.
     pub fn reorder(surface: &WlSurface, to: Location, relative_to: &WlSurface) -> Result<(), ()> {
+        // ensure the surface is not placed relative to itself
+        if surface == relative_to {
+            return Err(());
+        }
+
         let parent = Self::get_parent(surface).ok_or(())?;
 
         fn index_of(surface: &WlSurface, slice: &[WlSurface]) -> Option<usize> {

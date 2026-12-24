@@ -20,6 +20,7 @@
 
 use std::io::Error as IoError;
 use std::mem;
+use std::os::unix::io::{AsFd, BorrowedFd};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,11 +35,12 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ButtonSource, ElementState, PointerKind, PointerSource, WindowEvent},
-    event_loop::{
-        ActiveEventLoop, EventLoop,
-        pump_events::{EventLoopExtPumpEvents, PumpStatus},
+    dpi::PhysicalPosition,
+    event::{
+        ButtonSource, ElementState, PointerKind, PointerSource, TabletToolButton, TabletToolData,
+        TabletToolKind, WindowEvent,
     },
+    event_loop::{ActiveEventLoop, EventLoop, pump_events::PumpStatus},
     window::{Window as WinitWindow, WindowAttributes, WindowId},
 };
 
@@ -50,7 +52,7 @@ use crate::{
             display::EGLDisplay,
             native,
         },
-        input::{InputEvent, InputTime},
+        input::{ButtonState, InputEvent, InputTime, ProximityState, TabletToolTipState},
         renderer::{
             Bind,
             gles::{GlesError, GlesRenderer},
@@ -62,6 +64,15 @@ use crate::{
 mod input;
 
 pub use self::input::*;
+
+#[derive(Debug)]
+struct EventLoopAsFd(EventLoop);
+
+impl AsFd for EventLoopAsFd {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd_ext().unwrap().as_fd()
+    }
+}
 
 /// Create a new [`WinitGraphicsBackend`], which implements the
 /// [`Renderer`](crate::backend::renderer::Renderer) trait and a corresponding [`WinitEventLoop`].
@@ -126,10 +137,12 @@ where
         window: None,
         window_create_error: None,
         is_x11: false,
+        last_tablet_pos: None,
+        tablet_button_count: 0,
     };
     let mut initial_events = Vec::new();
     while window_event_loop_inner.window.is_none() {
-        event_loop.pump_app_events(
+        event_loop.pump_events_ext().unwrap().pump_app_events(
             None,
             &mut WinitEventLoopApp {
                 inner: &mut window_event_loop_inner,
@@ -156,7 +169,7 @@ where
     drop(_guard);
 
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
-    let event_loop = Generic::new(event_loop, Interest::READ, calloop::Mode::Level);
+    let event_loop = Generic::new(EventLoopAsFd(event_loop), Interest::READ, calloop::Mode::Level);
 
     Ok((
         winit_graphics_backend,
@@ -396,6 +409,8 @@ struct WinitEventLoopInner {
     is_x11: bool,
     scale_factor: f64,
     pinch_gesture_state: PinchGestureState,
+    last_tablet_pos: Option<PhysicalPosition<f64>>,
+    tablet_button_count: u32,
 }
 
 #[derive(Debug)]
@@ -454,7 +469,7 @@ pub struct WinitEventLoop {
     fake_token: Option<Token>,
     initial_events: Vec<WinitEvent>,
     pending_events: Vec<WinitEvent>,
-    event_loop: Generic<EventLoop>,
+    event_loop: Generic<EventLoopAsFd>,
     span: tracing::Span,
 }
 
@@ -484,7 +499,7 @@ impl WinitEventLoop {
         // SAFETY: we don't drop event loop ourselves.
         let event_loop = unsafe { self.event_loop.get_mut() };
 
-        event_loop.pump_app_events(
+        event_loop.0.pump_events_ext().unwrap().pump_app_events(
             Some(Duration::ZERO),
             &mut WinitEventLoopApp {
                 inner: &mut self.inner,
@@ -503,6 +518,50 @@ impl<F: FnMut(WinitEvent)> WinitEventLoopApp<'_, F> {
     fn timestamp(&self) -> InputTime {
         // TODO Get input time from X11 or Wayland?
         InputTime::now()
+    }
+
+    fn make_tablet_base(
+        &mut self,
+        size: winit::dpi::PhysicalSize<u32>,
+        position: PhysicalPosition<f64>,
+        kind: TabletToolKind,
+        data: Option<&TabletToolData>,
+        reset_delta: bool,
+    ) -> WinitTabletToolBase {
+        let rx = if size.width > 0 {
+            position.x / size.width as f64
+        } else {
+            0.0
+        };
+        let ry = if size.height > 0 {
+            position.y / size.height as f64
+        } else {
+            0.0
+        };
+        let (dx, dy) = if reset_delta {
+            (0.0, 0.0)
+        } else if let Some(prev) = self.inner.last_tablet_pos {
+            (position.x - prev.x, position.y - prev.y)
+        } else {
+            (0.0, 0.0)
+        };
+        self.inner.last_tablet_pos = Some(position);
+
+        let pressure = data.and_then(|d| d.force.as_ref().map(|f| f.normalized(d.angle).clamp(0.0, 1.0)));
+        let tilt = data.and_then(|d| d.tilt.map(|t| (t.x as f64, t.y as f64)));
+        let rotation = data.and_then(|d| d.twist.map(|r| r as f64));
+
+        WinitTabletToolBase {
+            time: self.timestamp(),
+            position: RelativePosition::new(rx, ry),
+            global_position: position,
+            delta_x: dx,
+            delta_y: dy,
+            kind,
+            pressure,
+            tilt,
+            rotation,
+        }
     }
 }
 
@@ -605,8 +664,14 @@ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
                         };
                         (self.callback)(WinitEvent::Input(event));
                     }
-                    // TODO Handle tablet events
-                    PointerSource::TabletTool { .. } => {}
+                    PointerSource::TabletTool { kind, data } => {
+                        let size = window.surface_size();
+                        let base = self.make_tablet_base(size, position, kind, Some(&data), false);
+                        let event = InputEvent::TabletToolAxis {
+                            event: WinitTabletToolAxisEvent(base),
+                        };
+                        (self.callback)(WinitEvent::Input(event));
+                    }
                     _ => (),
                 }
             }
@@ -625,63 +690,138 @@ impl<F: FnMut(WinitEvent)> ApplicationHandler for WinitEventLoopApp<'_, F> {
                 button,
                 position,
                 ..
-            } => {
-                match button {
-                    ButtonSource::Mouse(button) => {
-                        let event = InputEvent::PointerButton {
-                            event: WinitMouseInputEvent {
+            } => match button {
+                ButtonSource::Mouse(button) => {
+                    let event = InputEvent::PointerButton {
+                        event: WinitMouseInputEvent {
+                            time: self.timestamp(),
+                            button,
+                            state,
+                            is_x11: self.inner.is_x11,
+                        },
+                    };
+                    (self.callback)(WinitEvent::Input(event));
+                }
+                ButtonSource::Touch { finger_id, force: _ } => match state {
+                    ElementState::Pressed => {
+                        let size = window.surface_size();
+                        let x = position.x / size.width as f64;
+                        let y = position.y / size.width as f64;
+                        let event = InputEvent::TouchDown {
+                            event: WinitTouchStartedEvent {
                                 time: self.timestamp(),
-                                button,
-                                state,
-                                is_x11: self.inner.is_x11,
+                                global_position: position,
+                                position: RelativePosition::new(x, y),
+                                id: finger_id.into_raw() as u64,
+                            },
+                        };
+
+                        (self.callback)(WinitEvent::Input(event));
+                    }
+                    ElementState::Released => {
+                        let size = window.surface_size();
+                        let x = position.x / size.width as f64;
+                        let y = position.y / size.width as f64;
+                        let event = InputEvent::TouchMotion {
+                            event: WinitTouchMovedEvent {
+                                time: self.timestamp(),
+                                position: RelativePosition::new(x, y),
+                                global_position: position,
+                                id: finger_id.into_raw() as u64,
                             },
                         };
                         (self.callback)(WinitEvent::Input(event));
+
+                        let event = InputEvent::TouchUp {
+                            event: WinitTouchEndedEvent {
+                                time: self.timestamp(),
+                                id: finger_id.into_raw() as u64,
+                            },
+                        };
+
+                        (self.callback)(WinitEvent::Input(event));
                     }
-                    ButtonSource::Touch { finger_id, force: _ } => match state {
-                        ElementState::Pressed => {
-                            let size = window.surface_size();
-                            let x = position.x / size.width as f64;
-                            let y = position.y / size.width as f64;
-                            let event = InputEvent::TouchDown {
-                                event: WinitTouchStartedEvent {
-                                    time: self.timestamp(),
-                                    global_position: position,
-                                    position: RelativePosition::new(x, y),
-                                    id: finger_id.into_raw() as u64,
-                                },
+                },
+                ButtonSource::TabletTool { kind, button, data } => {
+                    let size = window.surface_size();
+                    let base = self.make_tablet_base(size, position, kind, Some(&data), false);
+                    match button {
+                        TabletToolButton::Contact => {
+                            let tip_state = match state {
+                                ElementState::Pressed => TabletToolTipState::Down,
+                                ElementState::Released => TabletToolTipState::Up,
                             };
-
+                            let event = InputEvent::TabletToolTip {
+                                event: WinitTabletToolTipEvent { base, tip_state },
+                            };
                             (self.callback)(WinitEvent::Input(event));
                         }
-                        ElementState::Released => {
-                            let size = window.surface_size();
-                            let x = position.x / size.width as f64;
-                            let y = position.y / size.width as f64;
-                            let event = InputEvent::TouchMotion {
-                                event: WinitTouchMovedEvent {
-                                    time: self.timestamp(),
-                                    position: RelativePosition::new(x, y),
-                                    global_position: position,
-                                    id: finger_id.into_raw() as u64,
+                        other => {
+                            const BTN_STYLUS: u32 = 0x14b;
+                            const BTN_STYLUS2: u32 = 0x14c;
+                            let linux_btn = match other {
+                                TabletToolButton::Barrel => BTN_STYLUS,
+                                TabletToolButton::Other(1) => BTN_STYLUS2,
+                                TabletToolButton::Other(code) => code as u32,
+                                TabletToolButton::Contact => unreachable!(),
+                            };
+                            let button_state = match state {
+                                ElementState::Pressed => {
+                                    self.inner.tablet_button_count += 1;
+                                    ButtonState::Pressed
+                                }
+                                ElementState::Released => {
+                                    self.inner.tablet_button_count =
+                                        self.inner.tablet_button_count.saturating_sub(1);
+                                    ButtonState::Released
+                                }
+                            };
+                            let event = InputEvent::TabletToolButton {
+                                event: WinitTabletToolButtonEvent {
+                                    base,
+                                    button: linux_btn,
+                                    seat_button_count: self.inner.tablet_button_count,
+                                    button_state,
                                 },
                             };
-                            (self.callback)(WinitEvent::Input(event));
-
-                            let event = InputEvent::TouchUp {
-                                event: WinitTouchEndedEvent {
-                                    time: self.timestamp(),
-                                    id: finger_id.into_raw() as u64,
-                                },
-                            };
-
                             (self.callback)(WinitEvent::Input(event));
                         }
-                    },
-                    // TODO Handle tablet events
-                    ButtonSource::TabletTool { .. } => {}
-                    _ => {}
+                    }
                 }
+                _ => {}
+            },
+            WindowEvent::PointerEntered {
+                kind: PointerKind::TabletTool(kind),
+                position,
+                ..
+            } => {
+                let size = window.surface_size();
+                let base = self.make_tablet_base(size, position, kind, None, true);
+                let event = InputEvent::TabletToolProximity {
+                    event: WinitTabletToolProximityEvent {
+                        base,
+                        state: ProximityState::In,
+                    },
+                };
+                (self.callback)(WinitEvent::Input(event));
+            }
+            WindowEvent::PointerLeft {
+                kind: PointerKind::TabletTool(kind),
+                position,
+                ..
+            } => {
+                let pos = position.unwrap_or_else(|| self.inner.last_tablet_pos.unwrap_or_default());
+                let size = window.surface_size();
+                let base = self.make_tablet_base(size, pos, kind, None, true);
+                self.inner.last_tablet_pos = None;
+                self.inner.tablet_button_count = 0;
+                let event = InputEvent::TabletToolProximity {
+                    event: WinitTabletToolProximityEvent {
+                        base,
+                        state: ProximityState::Out,
+                    },
+                };
+                (self.callback)(WinitEvent::Input(event));
             }
             WindowEvent::PointerLeft {
                 kind: PointerKind::Touch(finger_id),

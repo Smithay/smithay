@@ -154,7 +154,7 @@ use crate::{
         allocator::{
             Allocator, Buffer, Slot, Swapchain,
             dmabuf::{AsDmabuf, Dmabuf},
-            format::{get_opaque, has_alpha},
+            format::{get_bpp, get_opaque, has_alpha},
             gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice},
         },
         drm::{DrmError, PlaneDamageClips, plane_has_property},
@@ -245,6 +245,7 @@ impl<B: Buffer> ScanoutBuffer<B> {
         match storage {
             UnderlyingStorage::Wayland(buffer) => Some(Self::Wayland(buffer.clone())),
             UnderlyingStorage::Memory { .. } => None,
+            UnderlyingStorage::SolidColor(_) => None,
         }
     }
 }
@@ -344,6 +345,7 @@ impl ElementFramebufferCacheBuffer {
         match storage {
             UnderlyingStorage::Wayland(buffer) => Some(Self::Wayland(buffer.downgrade())),
             UnderlyingStorage::Memory { .. } => None,
+            UnderlyingStorage::SolidColor(_) => None,
         }
     }
 }
@@ -1914,15 +1916,17 @@ where
             // color and remove the element completely. This will make the element directly above
             // this element the last element, enabling direct scan-out on the primary plane for it.
             if element_is_opaque && element_output_geometry.contains_rect(output_geometry) {
-                let element_color = element.underlying_storage(renderer).and_then(|storage| {
-                    if let UnderlyingStorage::Wayland(buffer) = storage {
-                        single_pixel_buffer::get_single_pixel_buffer(buffer)
-                            .ok()
-                            .map(|spb| Color32F::from(spb.rgba32f()))
-                    } else {
-                        None
-                    }
-                });
+                let element_color = element
+                    .underlying_storage(renderer)
+                    .and_then(|storage| match storage {
+                        UnderlyingStorage::Wayland(buffer) => {
+                            single_pixel_buffer::get_single_pixel_buffer(buffer)
+                                .ok()
+                                .map(|spb| Color32F::from(spb.rgba32f()))
+                        }
+                        UnderlyingStorage::SolidColor(color) => Some(color),
+                        _ => None,
+                    });
 
                 if let Some(color) = element_color {
                     clear_color = color;
@@ -3322,6 +3326,7 @@ where
                         }
                     }
                 }
+                UnderlyingStorage::SolidColor(_) => None,
             }?;
 
             let ret = cursor_buffer
@@ -3362,7 +3367,8 @@ where
                         Ok(())
                     },
                 )
-                .expect("Lost track of cursor device");
+                .inspect_err(|err| debug!("Failed to map cursor buffer: {err}"))
+                .ok()?;
 
             if let Err(err) = ret {
                 debug!("{err}");
@@ -4120,6 +4126,7 @@ fn apply_underlying_storage_transform(
             }
         }
         UnderlyingStorage::Memory { .. } => element_transform,
+        UnderlyingStorage::SolidColor(_) => element_transform,
     }
 }
 
@@ -4224,25 +4231,32 @@ where
     }
 
     let bo_format = bo.format().code;
-    let bo_stride = bo.stride();
+    let bo_stride = bo.stride() as usize;
+    let bo_len = bo_stride * bo.height() as usize;
 
-    let mut copy_to_bo = |src, src_stride, src_height| {
-        if src_stride == bo_stride as i32 {
+    let mut copy_to_bo = |src: &[u8], src_stride: usize, src_bpp: usize, src_width: i32, src_height: i32| {
+        if src_stride == bo_stride && src.len() <= bo_len {
             bo.write(src).is_ok()
         } else {
             let res = bo.map_mut(0, 0, cursor_size.w as u32, cursor_size.h as u32, |mbo| {
                 let dst = mbo.buffer_mut();
+                let row_len = src_width as usize * (src_bpp / 8);
                 for row in 0..src_height {
-                    let src_row_start = (row * src_stride) as usize;
-                    let src_row_end = src_row_start + src_stride as usize;
-                    let src_row = &src[src_row_start..src_row_end];
-                    let dst_row_start = (row * bo_stride as i32) as usize;
-                    let dst_row_end = dst_row_start + src_stride as usize;
-                    let dst_row = &mut dst[dst_row_start..dst_row_end];
+                    let src_row_start = row as usize * src_stride;
+                    let src_row_end = src_row_start + row_len;
+                    let Some(src_row) = src.get(src_row_start..src_row_end) else {
+                        return false;
+                    };
+                    let dst_row_start = row as usize * bo_stride;
+                    let dst_row_end = dst_row_start + row_len;
+                    let Some(dst_row) = dst.get_mut(dst_row_start..dst_row_end) else {
+                        return false;
+                    };
                     dst_row.copy_from_slice(src_row);
                 }
+                true
             });
-            res.is_ok()
+            res.unwrap_or(false)
         }
     };
 
@@ -4263,21 +4277,33 @@ where
                     return false;
                 };
 
+                let Some(bpp) = get_bpp(format) else {
+                    return false;
+                };
+
                 copy_to_bo(
                     unsafe { std::slice::from_raw_parts(ptr.offset(data.offset as isize), expected_len) },
-                    data.stride,
+                    data.stride as usize,
+                    bpp,
+                    data.width,
                     data.height,
                 )
             })
             .unwrap_or(false)
         }
         UnderlyingStorage::Memory(memory) => {
-            if memory.format() != bo_format {
+            let format = memory.format();
+            if format != bo_format {
+                return false;
+            };
+            let size = memory.size();
+            let Some(bpp) = get_bpp(format) else {
                 return false;
             };
 
-            copy_to_bo(memory, memory.stride(), memory.size().h)
+            copy_to_bo(memory, memory.stride() as usize, bpp, size.w, size.h)
         }
+        UnderlyingStorage::SolidColor(_) => false,
     }
 }
 

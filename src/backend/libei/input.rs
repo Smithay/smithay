@@ -50,6 +50,9 @@ impl InputBackend for EiInput {
     type TabletToolProximityEvent = input::UnusedEvent;
     type TabletToolTipEvent = input::UnusedEvent;
     type TabletToolButtonEvent = input::UnusedEvent;
+    type TabletPadButtonEvent = input::UnusedEvent;
+    type TabletPadRingEvent = input::UnusedEvent;
+    type TabletPadStripEvent = input::UnusedEvent;
 
     type SwitchToggleEvent = input::UnusedEvent;
 

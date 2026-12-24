@@ -137,6 +137,10 @@ box minus the surface's frame extents.
 time. `LockSurface::ext_session_lock` has been added to allow the compositor to disambiguate, and associate lock surfaces
 with the correct lock instance.
 
+`SessionLockHandler` has a new required item, `lock_destroyed`, that notifies when the locker client intentionally destroys
+the lock instance before the compositor has confirmed the lock with `SessionLocker::lock()`.  Compositors must clean up any
+state associated with the in-progress lock and revert to the unlocked state.
+
 `backend::input` and `input` now use `backend::input::InputTime` for timestamps instead of `u32` or `u64`. `InputTime::now()`
 is used for timestamps for synthesized events.
 
@@ -181,6 +185,14 @@ the client. Grabs for touch and tablet tools are unchanged.
 - `KeyboardHandle::input_forward_bypassing_grab` bypasses persistent grabs only.
 - `InputMethodKeyboardGrab` is persistent, and only takes keys while a text input is enabled on
   the focused surface.
+
+`KeyboardTarget` has a new required method `key_repeat`, called for compositor-side key repeats
+(`wl_keyboard` version 10). If you don't care about compositor-side repeat, it can be left empty.
+
+`KeyboardGrab` has a new required method `input_repeat`, called for compositor-side key repeats.
+Call `KeyboardInnerHandle::input_repeat` to forward the repeat to the next grab or the focused
+client, or leave it empty to swallow it (which grabs that swallow key presses in `input` should
+likely do).
 
 ### Additions
 
@@ -390,6 +402,9 @@ blocking the compositor while they resume.
 calls `create_frame` while the session still has an active frame, as the protocol requires. Previously
 the request was accepted and the extra frame was silently added to the session.
 
+`DrmCompositor` no longer panics with "Lost track of cursor device" when mapping the cursor buffer
+fails (e.g. with `ENOMEM`). The cursor plane is skipped for that frame instead.
+
 ## 0.7.0
 
 ### Breaking changes
@@ -418,6 +433,8 @@ If `import_node` is `None` direct-scanout of client-buffers won't be used.
 -fn GbmFramebufferExporter::new(gbm: Device<A>) -> Self
 +fn GbmFramebufferExporter::new(gbm: Device<A>, import_node: Option<DrmNode>) -> Self
 ```
+
+`TabletSeat` is now stored in thread-safe user-data and can be accessed from other threads.
 
 ### Additions
 

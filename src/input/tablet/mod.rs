@@ -79,6 +79,7 @@
 //! #       serial: Serial,
 //! #       time: InputTime,
 //! #   ) {}
+//! #   fn key_repeat(&self, seat: &Seat<State>, data: &mut State, key: KeysymHandle<'_>, serial: Serial, time: InputTime) {}
 //! #   fn modifiers(&self, seat: &Seat<State>, data: &mut State, modifiers: ModifiersState, serial: Serial) {}
 //! # }
 //! # impl TouchTarget<State> for Target {
@@ -309,7 +310,7 @@ pub trait TabletSeatTrait<D: TabletSeatHandler> {
 impl<D: SeatHandler + TabletSeatHandler + 'static> TabletSeatTrait<D> for Seat<D> {
     fn tablet_seat(&self) -> TabletSeat<D> {
         let user_data = self.user_data();
-        user_data.get_or_insert(TabletSeat::default).clone()
+        user_data.get_or_insert_threadsafe(TabletSeat::default).clone()
     }
 }
 

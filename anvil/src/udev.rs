@@ -544,14 +544,8 @@ pub fn run_udev() {
 }
 
 impl DrmLeaseHandler for AnvilState<UdevData> {
-    fn drm_lease_state(&mut self, node: DrmNode) -> &mut DrmLeaseState {
-        self.backend_data
-            .backends
-            .get_mut(&node)
-            .unwrap()
-            .leasing_global
-            .as_mut()
-            .unwrap()
+    fn drm_lease_state(&mut self, node: DrmNode) -> Option<&mut DrmLeaseState> {
+        self.backend_data.backends.get_mut(&node)?.leasing_global.as_mut()
     }
 
     fn lease_request(

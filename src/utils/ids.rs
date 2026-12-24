@@ -29,6 +29,11 @@ macro_rules! id_gen {
             pub(crate) fn remove(id: usize) -> bool {
                 ID_DATA.lock().unwrap().0.remove(&id)
             }
+
+            #[allow(dead_code)]
+            pub(crate) fn contains(id: usize) -> bool {
+                ID_DATA.lock().unwrap().0.contains(&id)
+            }
         }
     };
 }

@@ -91,6 +91,10 @@ impl KeyboardTarget<State> for Target {
         data.log
             .push(format!("key {} {} {:?}", self.name, key.raw_code().raw(), state));
     }
+    fn key_repeat(&self, _: &Seat<State>, data: &mut State, key: KeysymHandle<'_>, _: Serial, _: InputTime) {
+        data.log
+            .push(format!("repeat {} {}", self.name, key.raw_code().raw()));
+    }
     fn modifiers(&self, _: &Seat<State>, _: &mut State, _: ModifiersState, _: Serial) {}
 }
 
@@ -191,6 +195,16 @@ fn key(state: &mut State, keyboard: &KeyboardHandle<State>, code: u32, pressed: 
         Keycode::new(code),
         key_state,
         SERIAL_COUNTER.next_serial(),
+        InputTime::now(),
+        |_, _, _| FilterResult::Forward,
+    );
+}
+
+fn repeat_key(state: &mut State, keyboard: &KeyboardHandle<State>, code: u32) {
+    keyboard.input_repeat::<(), _>(
+        state,
+        Keycode::new(code),
+        serial(),
         InputTime::now(),
         |_, _, _| FilterResult::Forward,
     );
@@ -394,6 +408,14 @@ impl FocusLock {
         };
         (grab, ended, unset)
     }
+
+    fn update_grab(&mut self, data: &mut State, handle: &mut KeyboardInnerHandle<'_, State>, serial: Serial) {
+        if self.ended.load(Ordering::SeqCst) {
+            handle.unset_grab(self, data, serial, false);
+        } else {
+            handle.set_focus(data, Some(self.target.clone()), serial);
+        }
+    }
 }
 
 impl KeyboardGrab<State> for FocusLock {
@@ -407,12 +429,20 @@ impl KeyboardGrab<State> for FocusLock {
         serial: Serial,
         time: InputTime,
     ) {
-        if self.ended.load(Ordering::SeqCst) {
-            handle.unset_grab(self, data, serial, false);
-        } else {
-            handle.set_focus(data, Some(self.target.clone()), serial);
-        }
+        self.update_grab(data, handle, serial);
         handle.input(data, keycode, state, modifiers, serial, time);
+    }
+
+    fn input_repeat(
+        &mut self,
+        data: &mut State,
+        handle: &mut KeyboardInnerHandle<'_, State>,
+        keycode: Keycode,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        self.update_grab(data, handle, serial);
+        handle.input_repeat(data, keycode, serial, time);
     }
 
     fn set_focus(
@@ -459,6 +489,17 @@ impl KeyboardGrab<State> for Filter {
         self.taken.lock().unwrap().push(keycode.raw());
     }
 
+    fn input_repeat(
+        &mut self,
+        _: &mut State,
+        _: &mut KeyboardInnerHandle<'_, State>,
+        keycode: Keycode,
+        _: Serial,
+        _: InputTime,
+    ) {
+        self.taken.lock().unwrap().push(keycode.raw());
+    }
+
     fn set_focus(
         &mut self,
         data: &mut State,
@@ -493,6 +534,17 @@ impl KeyboardGrab<State> for Modal {
         keycode: Keycode,
         _: KeyState,
         _: Option<ModifiersState>,
+        _: Serial,
+        _: InputTime,
+    ) {
+        self.taken.lock().unwrap().push(keycode.raw());
+    }
+
+    fn input_repeat(
+        &mut self,
+        _: &mut State,
+        _: &mut KeyboardInnerHandle<'_, State>,
+        keycode: Keycode,
         _: Serial,
         _: InputTime,
     ) {
@@ -610,6 +662,49 @@ fn an_input_method_can_come_and_go_while_a_popup_is_open() {
     assert_eq!(popup_unset.load(Ordering::SeqCst), 1);
     assert!(!keyboard.is_grabbed());
     assert_eq!(keyboard.current_focus(), Some(B));
+}
+
+#[test]
+fn key_repeats_pass_through_the_grabs_in_order() {
+    let (mut state, _pointer, keyboard) = setup();
+    keyboard.set_compositor_side_repeat(true);
+    let (popup, ended, unset) = FocusLock::new(A_POPUP);
+    keyboard.set_grab(&mut state, popup, serial());
+    key(&mut state, &keyboard, 38, true);
+    assert_eq!(state.take_log(), ["enter a-popup", "key a-popup 38 Pressed"]);
+
+    repeat_key(&mut state, &keyboard, 38);
+    assert_eq!(state.take_log(), ["repeat a-popup 38"]);
+
+    // The popup sees the repeat before the persistent grab, which consumes it.
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    keyboard.set_grab(&mut state, Filter { taken: taken.clone() }, serial());
+    ended.store(true, Ordering::SeqCst);
+    repeat_key(&mut state, &keyboard, 38);
+    assert_eq!(unset.load(Ordering::SeqCst), 1);
+    assert_eq!(*taken.lock().unwrap(), [38]);
+    assert!(state.take_log().is_empty());
+
+    // Only presses delivered to the client can repeat after the filter goes away.
+    key(&mut state, &keyboard, 39, true);
+    keyboard.unset_grab_of::<Filter>(&mut state);
+    repeat_key(&mut state, &keyboard, 39);
+    repeat_key(&mut state, &keyboard, 38);
+    assert_eq!(state.take_log(), ["repeat a-popup 38"]);
+}
+
+#[cfg(feature = "wayland_frontend")]
+#[test]
+fn an_inactive_input_method_passes_key_repeats_through() {
+    use crate::wayland::input_method::InputMethodKeyboardGrab;
+
+    let (mut state, _pointer, keyboard) = setup();
+    keyboard.set_compositor_side_repeat(true);
+    keyboard.set_focus(&mut state, Some(A), serial());
+    keyboard.set_grab(&mut state, InputMethodKeyboardGrab::default(), serial());
+    key(&mut state, &keyboard, 38, true);
+    repeat_key(&mut state, &keyboard, 38);
+    assert_eq!(state.take_log(), ["enter a", "key a 38 Pressed", "repeat a 38"]);
 }
 
 #[test]
