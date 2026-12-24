@@ -1147,7 +1147,7 @@ impl ImportMem for GlesRenderer {
         if texture.0.is_external {
             return Err(GlesError::UnsupportedPixelLayout);
         }
-        let (read_format, type_) = gl_read_for_internal(texture.0.format.expect("We check that before"))
+        let (read_format, mut type_) = gl_read_for_internal(texture.0.format.expect("We check that before"))
             .ok_or(GlesError::UnknownPixelFormat)?;
 
         if data.len()
@@ -1155,6 +1155,9 @@ impl ImportMem for GlesRenderer {
                 * (gl_bpp(read_format, type_).ok_or(GlesError::UnknownPixelFormat)? / 8)
         {
             return Err(GlesError::UnexpectedSize);
+        }
+        if self.gl_version < version::GLES_3_0 && type_ == ffi::HALF_FLOAT {
+            type_ = ffi::HALF_FLOAT_OES;
         }
 
         let mut sync_lock = texture.0.sync.write().unwrap();
@@ -1717,11 +1720,29 @@ impl Offscreen<GlesTexture> for GlesRenderer {
         let has_alpha = has_alpha(format);
         let (internal, format, layout) =
             fourcc_to_gl_formats(format).ok_or(GlesError::UnsupportedPixelFormat(format))?;
+        // Textures are sampled with linear filtering by default, which leaves half-float textures
+        // incomplete on es 2.0 without GL_OES_texture_half_float_linear.
+        let half_float_es2 = internal == ffi::RGBA16F
+            && self.gl_version < version::GLES_3_0
+            && [
+                "GL_OES_texture_half_float",
+                "GL_OES_texture_half_float_linear",
+                "GL_EXT_color_buffer_half_float",
+            ]
+            .iter()
+            .all(|required| self.extensions.iter().any(|ext| ext == required));
         if (internal != ffi::RGBA8 && internal != ffi::BGRA_EXT)
             && !self.capabilities.contains(&Capability::_10Bit)
+            && !half_float_es2
         {
             return Err(GlesError::UnsupportedPixelLayout);
         }
+        let (tex_internal, tex_type) = if half_float_es2 {
+            // es 2.0 only defines the unsized variant, and uses a different type enum than es 3.0
+            (ffi::RGBA, ffi::HALF_FLOAT_OES)
+        } else {
+            (internal, layout)
+        };
 
         let tex = unsafe {
             self.egl.make_current()?;
@@ -1731,12 +1752,12 @@ impl Offscreen<GlesTexture> for GlesRenderer {
             self.gl.TexImage2D(
                 ffi::TEXTURE_2D,
                 0,
-                internal as i32,
+                tex_internal as i32,
                 size.w,
                 size.h,
                 0,
                 format,
-                layout,
+                tex_type,
                 std::ptr::null(),
             );
             tex
