@@ -1659,6 +1659,7 @@ where
                     {
                         let _guard = scopeguard::guard((), |_| {
                             let _ = conn.ungrab_server();
+                            let _ = conn.flush();
                         });
 
                         conn.grab_server()?;
@@ -1900,6 +1901,7 @@ where
                 {
                     let _guard = scopeguard::guard((), |_| {
                         let _ = conn.ungrab_server();
+                        let _ = conn.flush();
                     });
                     conn.grab_server()?;
                     conn.change_property32(
