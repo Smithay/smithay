@@ -179,6 +179,7 @@ empty to swallow it (which grabs that swallow key presses in `input` should like
 
 ### Additions
 
+- `GlAttributes` now implements `Default` using the defaults of the winit backend.
 - `TouchHandle::last_down` gives the serial of the last `wl_touch.down` sent to
   a client, similar to `PointerHandle::last_enter`, so that compositors can
   accept xdg-activation tokens created after a tap. anvil now does.
@@ -320,6 +321,21 @@ additionally drops the buffers cached for copying between a render and a target 
 `Renderer` owns.
 
 ### Bugfixes
+
+The winit backend now disables EGL vsync by default. Compositors that eagerly
+redraw on every client commit without waiting for `WinitEvent::Redraw` may now
+render much faster than the host refresh rate. To keep the previous behavior,
+enable vsync explicitly:
+
+```rust
+// Old: let (backend, winit) = winit::init_from_attributes(window_attributes)?;
+// New:
+let gl_attributes = GlAttributes {
+    vsync: true,
+    ..GlAttributes::default()
+};
+let (backend, winit) = winit::init_from_attributes_with_gl_attr(window_attributes, gl_attributes)?;
+```
 
 `LibinputInputBackend` now processes events libinput has queued without making its file descriptor
 readable: the `DeviceAdded` events for devices already present after `Libinput::udev_assign_seat` and
