@@ -50,7 +50,7 @@ use crate::{
             EGLContext, EGLSurface, Error as EGLError,
             context::{GlAttributes, PixelFormatRequirements},
             display::EGLDisplay,
-            native,
+            ffi, native, wrap_egl_call_bool,
         },
         input::{ButtonState, InputEvent, InputTime, ProximityState, TabletToolTipState},
         renderer::{
@@ -274,6 +274,17 @@ where
                 }
                 _ => panic!("only running on Wayland or with Xlib is supported"),
             };
+
+            // The swap interval defaults to 1. Set it to 0 if requested.
+            // https://registry.khronos.org/EGL/sdk/docs/man/html/eglSwapInterval.xhtml
+            if !gl_attributes.vsync {
+                unsafe { context.make_current_with_surface(&surface) }.map_err(GlesError::from)?;
+                if let Err(err) = wrap_egl_call_bool(|| unsafe {
+                    ffi::egl::SwapInterval(**display.get_display_handle(), 0)
+                }) {
+                    warn!("Failed to disable vsync: {err}");
+                }
+            }
 
             let _ = context.unbind();
             (display, context, surface)
