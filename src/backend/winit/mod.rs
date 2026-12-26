@@ -99,15 +99,7 @@ where
     R: From<GlesRenderer> + Bind<EGLSurface>,
     crate::backend::SwapBuffersError: From<R::Error>,
 {
-    init_from_attributes_with_gl_attr(
-        attributes,
-        GlAttributes {
-            version: (3, 0),
-            profile: None,
-            debug: cfg!(debug_assertions),
-            vsync: false,
-        },
-    )
+    init_from_attributes_with_gl_attr(attributes, GlAttributes::default())
 }
 
 /// Create a new [`WinitGraphicsBackend`], which implements the [`Renderer`](crate::backend::renderer::Renderer)

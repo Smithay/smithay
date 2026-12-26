@@ -179,6 +179,7 @@ empty to swallow it (which grabs that swallow key presses in `input` should like
 
 ### Additions
 
+- `GlAttributes` now implements `Default` using the defaults of the winit backend.
 - `TouchHandle::last_down` gives the serial of the last `wl_touch.down` sent to
   a client, similar to `PointerHandle::last_enter`, so that compositors can
   accept xdg-activation tokens created after a tap. anvil now does.
