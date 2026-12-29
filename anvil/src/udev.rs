@@ -24,7 +24,7 @@ use smithay::backend::drm::compositor::PrimaryPlaneElement;
 #[cfg(feature = "egl")]
 use smithay::backend::renderer::ImportEgl;
 #[cfg(feature = "debug")]
-use smithay::backend::renderer::{ImportMem, multigpu::MultiTexture};
+use smithay::backend::renderer::{multigpu::MultiTexture, pixman::PixmanTexture};
 use smithay::{
     backend::{
         SwapBuffersError,
@@ -32,24 +32,26 @@ use smithay::{
             Fourcc, Modifier,
             dmabuf::Dmabuf,
             format::FormatSet,
-            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+            gbm::{GbmAllocator, GbmBufferFlags, GbmConvertError, GbmDevice},
         },
         drm::{
             CreateDrmNodeError, DrmAccessError, DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata,
             DrmEventTime, DrmNode, DrmSurface, GbmBufferedSurface, NodeType,
-            compositor::{DrmCompositor, FrameFlags},
-            exporter::gbm::GbmFramebufferExporter,
+            compositor::{DrmCompositor, FrameError, FrameFlags},
+            exporter::gbm::{Error as GbmError, GbmFramebufferExporter},
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
         egl::{self, EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
-            DebugFlags, ImportDma, ImportMemWl,
+            Bind, DebugFlags, ExportMem, ImportAll, ImportDma, ImportMem, ImportMemWl, Offscreen, Renderer,
+            RendererSuper,
             damage::Error as OutputDamageTrackerError,
             element::{AsRenderElements, RenderElementStates, memory::MemoryRenderBuffer},
-            gles::{Capability, GlesRenderer},
+            gles::{Capability, GlesRenderer, GlesTexture},
             multigpu::{GpuManager, MultiRenderer, gbm::GbmGlesBackend},
+            pixman::PixmanRenderer,
         },
         session::{
             Event as SessionEvent, Session,
@@ -76,6 +78,7 @@ use smithay::{
             control::{Device, ModeTypeFlags, connector, crtc},
         },
         input::{DeviceCapability, Libinput},
+        pixman::Image as PixmanRenderBuffer,
         rustix::fs::OFlags,
         wayland_protocols::wp::{
             linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1,
@@ -114,17 +117,57 @@ const SUPPORTED_FORMATS: &[Fourcc] = &[
 ];
 const SUPPORTED_FORMATS_8BIT_ONLY: &[Fourcc] = &[Fourcc::Abgr8888, Fourcc::Argb8888];
 
-type UdevRenderer<'a> = MultiRenderer<
+type GlMultiRenderer<'a> = MultiRenderer<
     'a,
     'a,
     GbmGlesBackend<GlesRenderer, DrmDeviceFd>,
     GbmGlesBackend<GlesRenderer, DrmDeviceFd>,
 >;
 
+enum RendererRef<'a> {
+    Multi(GlMultiRenderer<'a>),
+    Pixman(&'a mut PixmanRenderer),
+}
+
 #[derive(Debug, PartialEq)]
 struct UdevOutputId {
     device_id: DrmNode,
     crtc: crtc::Handle,
+}
+
+enum Renderers {
+    Gpus(GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>),
+    Pixman(PixmanRenderer),
+}
+
+impl Renderers {
+    fn renderer(
+        &mut self,
+        render_device: &DrmNode,
+        target_device: &DrmNode,
+        copy_format: Fourcc,
+    ) -> RendererRef<'_> {
+        match self {
+            Renderers::Gpus(gpus) => {
+                RendererRef::Multi(gpus.renderer(render_device, target_device, copy_format).unwrap())
+            }
+            Renderers::Pixman(renderer) => RendererRef::Pixman(renderer),
+        }
+    }
+
+    fn single_renderer(&mut self, device: &DrmNode) -> RendererRef<'_> {
+        match self {
+            Renderers::Gpus(gpus) => RendererRef::Multi(gpus.single_renderer(device).unwrap()),
+            Renderers::Pixman(renderer) => RendererRef::Pixman(renderer),
+        }
+    }
+}
+
+#[cfg(feature = "debug")]
+#[derive(Clone)]
+enum Texture {
+    Pixman(PixmanTexture),
+    Multi(MultiTexture),
 }
 
 pub struct UdevData {
@@ -133,12 +176,12 @@ pub struct UdevData {
     dmabuf_state: Option<(DmabufState, DmabufGlobal)>,
     syncobj_state: Option<DrmSyncobjState>,
     primary_gpu: DrmNode,
-    gpus: GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>,
+    renderers: Renderers,
     backends: HashMap<DrmNode, BackendData>,
     pointer_images: Vec<(xcursor::parser::Image, MemoryRenderBuffer)>,
     pointer_element: PointerElement,
     #[cfg(feature = "debug")]
-    fps_texture: Option<MultiTexture>,
+    fps_texture: Option<Texture>,
     pointer_image: crate::cursor::Cursor,
     debug_flags: DebugFlags,
     keyboards: Vec<smithay::reexports::input::Device>,
@@ -168,16 +211,16 @@ impl DmabufHandler for AnvilState<UdevData> {
     }
 
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        if self
+        let renderer = self
             .backend_data
-            .gpus
-            .single_renderer(&self.backend_data.primary_gpu)
-            .and_then(|mut renderer| renderer.import_dmabuf(&dmabuf, None))
-            .is_ok()
-        {
-            if dmabuf.node().is_none() {
-                dmabuf.set_node(self.backend_data.primary_gpu);
-            }
+            .renderers
+            .single_renderer(&self.backend_data.primary_gpu);
+        let res = match renderer {
+            RendererRef::Multi(mut renderer) => renderer.import_dmabuf(&dmabuf, None).is_ok(),
+            RendererRef::Pixman(renderer) => renderer.import_dmabuf(&dmabuf, None).is_ok(),
+        };
+        if res {
+            dmabuf.set_node(self.backend_data.primary_gpu);
             let _ = notifier.successful::<AnvilState<UdevData>>();
         } else {
             notifier.failed();
@@ -203,7 +246,9 @@ impl Backend for UdevData {
     }
 
     fn early_import(&mut self, surface: &wl_surface::WlSurface) {
-        if let Err(err) = self.gpus.early_import(self.primary_gpu, surface) {
+        if let Renderers::Gpus(gpus) = &mut self.renderers
+            && let Err(err) = gpus.early_import(self.primary_gpu, surface)
+        {
             warn!("Early buffer import failed: {}", err);
         }
     }
@@ -250,15 +295,21 @@ pub fn run_udev() {
     };
     info!("Using {} as primary gpu.", primary_gpu);
 
-    let gpus = GpuManager::new(GbmGlesBackend::with_factory(|display| {
-        let context = EGLContext::new_with_priority(display, ContextPriority::RealTime)?;
-        let mut capabilities = unsafe { GlesRenderer::supported_capabilities(&context)? };
-        if std::env::var("ANVIL_GLES_DISABLE_INSTANCING").is_ok() {
-            capabilities.retain(|capability| *capability != Capability::Instancing);
-        }
-        Ok(unsafe { GlesRenderer::with_capabilities(context, capabilities)? })
-    }))
-    .unwrap();
+    let renderers = if std::env::var("ANVIL_USE_PIXMAN").is_ok() {
+        Renderers::Pixman(PixmanRenderer::new().unwrap())
+    } else {
+        Renderers::Gpus(
+            GpuManager::new(GbmGlesBackend::with_factory(|display| {
+                let context = EGLContext::new_with_priority(display, ContextPriority::RealTime)?;
+                let mut capabilities = unsafe { GlesRenderer::supported_capabilities(&context)? };
+                if std::env::var("ANVIL_GLES_DISABLE_INSTANCING").is_ok() {
+                    capabilities.retain(|capability| *capability != Capability::Instancing);
+                }
+                Ok(unsafe { GlesRenderer::with_capabilities(context, capabilities)? })
+            }))
+            .unwrap(),
+        )
+    };
 
     let data = UdevData {
         dh: display_handle.clone(),
@@ -266,7 +317,7 @@ pub fn run_udev() {
         syncobj_state: None,
         session,
         primary_gpu,
-        gpus,
+        renderers,
         backends: HashMap::new(),
         pointer_image: crate::cursor::Cursor::load(),
         pointer_images: Vec::new(),
@@ -402,17 +453,15 @@ pub fn run_udev() {
             error!("Skipping device {device_id}: {err}");
         }
     }
-    state.shm_state.update_formats(
-        state
-            .backend_data
-            .gpus
-            .single_renderer(&primary_gpu)
-            .unwrap()
-            .shm_formats(),
-    );
+
+    let shm_formats = match state.backend_data.renderers.single_renderer(&primary_gpu) {
+        RendererRef::Multi(renderer) => renderer.shm_formats(),
+        RendererRef::Pixman(renderer) => renderer.shm_formats(),
+    };
+    state.shm_state.update_formats(shm_formats);
 
     #[cfg_attr(not(feature = "egl"), allow(unused_mut))]
-    let mut renderer = state.backend_data.gpus.single_renderer(&primary_gpu).unwrap();
+    let mut renderer = state.backend_data.renderers.single_renderer(&primary_gpu);
 
     #[cfg(feature = "debug")]
     {
@@ -421,43 +470,58 @@ pub fn run_udev() {
             image::io::Reader::with_format(std::io::Cursor::new(FPS_NUMBERS_PNG), image::ImageFormat::Png)
                 .decode()
                 .unwrap();
-        let fps_texture = renderer
-            .import_memory(
-                &fps_image.to_rgba8(),
-                Fourcc::Abgr8888,
-                (fps_image.width() as i32, fps_image.height() as i32).into(),
-                false,
-            )
-            .expect("Unable to upload FPS texture");
+        let fps_texture = match &mut renderer {
+            RendererRef::Multi(renderer) => Texture::Multi(
+                renderer
+                    .import_memory(
+                        &fps_image.to_rgba8(),
+                        Fourcc::Abgr8888,
+                        (fps_image.width() as i32, fps_image.height() as i32).into(),
+                        false,
+                    )
+                    .expect("Unable to upload FPS texture"),
+            ),
+            RendererRef::Pixman(renderer) => Texture::Pixman(
+                renderer
+                    .import_memory(
+                        &fps_image.to_rgba8(),
+                        Fourcc::Abgr8888,
+                        (fps_image.width() as i32, fps_image.height() as i32).into(),
+                        false,
+                    )
+                    .expect("Unable to upload FPS texture"),
+            ),
+        };
 
-        for backend in state.backend_data.backends.values_mut() {
-            for surface in backend.surfaces.values_mut() {
-                surface.fps_element = Some(FpsElement::new(fps_texture.clone()));
-            }
-        }
         state.backend_data.fps_texture = Some(fps_texture);
     }
 
     #[cfg(feature = "egl")]
     {
         info!(?primary_gpu, "Trying to initialize EGL Hardware Acceleration",);
-        match renderer.bind_wl_display(&display_handle) {
+        let res = match &mut renderer {
+            RendererRef::Multi(renderer) => renderer.bind_wl_display(&display_handle),
+            RendererRef::Pixman(renderer) => renderer.bind_wl_display(&display_handle),
+        };
+        match res {
             Ok(_) => info!("EGL hardware-acceleration enabled"),
             Err(err) => info!(?err, "Failed to initialize EGL hardware-acceleration"),
         }
     }
 
     // init dmabuf support with format list from our primary gpu
-    let dmabuf_formats = renderer.dmabuf_formats();
-    let default_feedback = DmabufFeedbackBuilder::new(primary_gpu.dev_id(), dmabuf_formats)
-        .build()
-        .unwrap();
-    let mut dmabuf_state = DmabufState::new();
-    let global = dmabuf_state
-        .create_global_with_default_feedback::<AnvilState<UdevData>>(&display_handle, &default_feedback);
-    state.backend_data.dmabuf_state = Some((dmabuf_state, global));
+    if let RendererRef::Multi(renderer) = &renderer {
+        let dmabuf_formats = renderer.dmabuf_formats();
+        let default_feedback = DmabufFeedbackBuilder::new(primary_gpu.dev_id(), dmabuf_formats)
+            .build()
+            .unwrap();
+        let mut dmabuf_state = DmabufState::new();
+        let global = dmabuf_state
+            .create_global_with_default_feedback::<AnvilState<UdevData>>(&display_handle, &default_feedback);
+        state.backend_data.dmabuf_state = Some((dmabuf_state, global));
+    }
 
-    let gpus = &mut state.backend_data.gpus;
+    let renderers = &mut state.backend_data.renderers;
     state
         .backend_data
         .backends
@@ -466,13 +530,13 @@ pub fn run_udev() {
             // Update the per drm surface dmabuf feedback
             backend_data.surfaces.values_mut().for_each(|surface_data| {
                 surface_data.dmabuf_feedback = surface_data.dmabuf_feedback.take().or_else(|| {
-                    surface_data.drm_output.with_compositor(|compositor| {
+                    surface_data.drm_output.with_compositor(|comp| {
                         get_surface_dmabuf_feedback(
                             primary_gpu,
                             surface_data.render_node,
                             *node,
-                            gpus,
-                            compositor.surface(),
+                            renderers,
+                            comp.surface(),
                         )
                     })
                 });
@@ -636,9 +700,7 @@ struct SurfaceData {
     >,
     disable_direct_scanout: bool,
     #[cfg(feature = "debug")]
-    fps: fps_ticker::Fps,
-    #[cfg(feature = "debug")]
-    fps_element: Option<FpsElement<MultiTexture>>,
+    fps: Fps,
     dmabuf_feedback: Option<SurfaceDmabufFeedback>,
     last_presentation_time: Option<Time<Monotonic>>,
     vblank_throttle_timer: Option<RegistrationToken>,
@@ -691,14 +753,23 @@ fn get_surface_dmabuf_feedback(
     primary_gpu: DrmNode,
     render_node: Option<DrmNode>,
     scanout_node: DrmNode,
-    gpus: &mut GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>,
+    renderers: &mut Renderers,
     surface: &DrmSurface,
 ) -> Option<SurfaceDmabufFeedback> {
-    let primary_formats = gpus.single_renderer(&primary_gpu).ok()?.dmabuf_formats();
-    let render_formats = if let Some(render_node) = render_node {
-        gpus.single_renderer(&render_node).ok()?.dmabuf_formats()
-    } else {
-        FormatSet::default()
+    let (primary_formats, render_formats) = match renderers {
+        Renderers::Gpus(gpus) => {
+            let primary_formats = gpus.single_renderer(&primary_gpu).ok()?.dmabuf_formats();
+            let render_formats = if let Some(render_node) = render_node {
+                gpus.single_renderer(&render_node).ok()?.dmabuf_formats()
+            } else {
+                FormatSet::default()
+            };
+            (primary_formats, render_formats)
+        }
+        Renderers::Pixman(renderer) => {
+            let formats = renderer.dmabuf_formats();
+            (formats.clone(), formats)
+        }
     };
 
     let all_render_formats = primary_formats
@@ -803,11 +874,11 @@ impl AnvilState<UdevData> {
             }
 
             let render_node = egl_device.try_get_render_node().ok().flatten().unwrap_or(node);
-            self.backend_data
-                .gpus
-                .as_mut()
-                .add_node(render_node, gbm.clone())
-                .map_err(DeviceAddError::AddNode)?;
+            if let Renderers::Gpus(gpus) = &mut self.backend_data.renderers {
+                gpus.as_mut()
+                    .add_node(render_node, gbm.clone())
+                    .map_err(DeviceAddError::AddNode)?;
+            }
 
             std::result::Result::<DrmNode, DeviceAddError>::Ok(render_node)
         };
@@ -842,19 +913,21 @@ impl AnvilState<UdevData> {
         } else {
             SUPPORTED_FORMATS
         };
-        let mut renderer = self
+        let renderer = self
             .backend_data
-            .gpus
-            .single_renderer(&render_node.unwrap_or(self.backend_data.primary_gpu))
-            .unwrap();
-        let render_formats = renderer
-            .as_mut()
-            .egl_context()
-            .dmabuf_render_formats()
-            .iter()
-            .filter(|format| render_node.is_some() || format.modifier == Modifier::Linear)
-            .copied()
-            .collect::<FormatSet>();
+            .renderers
+            .single_renderer(&render_node.unwrap_or(self.backend_data.primary_gpu));
+        let render_formats = match renderer {
+            RendererRef::Multi(mut renderer) => renderer
+                .as_mut()
+                .egl_context()
+                .dmabuf_render_formats()
+                .iter()
+                .filter(|format| render_node.is_some() || format.modifier == Modifier::Linear)
+                .copied()
+                .collect::<FormatSet>(),
+            RendererRef::Pixman(renderer) => Bind::<Dmabuf>::supported_formats(renderer).unwrap_or_default(),
+        };
 
         let drm_output_manager = DrmOutputManager::new(
             drm,
@@ -896,7 +969,7 @@ impl AnvilState<UdevData> {
         };
 
         let render_node = device.render_node.unwrap_or(self.backend_data.primary_gpu);
-        let mut renderer = self.backend_data.gpus.single_renderer(&render_node).unwrap();
+        let renderer = self.backend_data.renderers.single_renderer(&render_node);
 
         let output_name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
         info!(?crtc, "Trying to setup connector {}", output_name,);
@@ -985,9 +1058,6 @@ impl AnvilState<UdevData> {
                 device_id: node,
             });
 
-            #[cfg(feature = "debug")]
-            let fps_element = self.backend_data.fps_texture.clone().map(FpsElement::new);
-
             let driver = match drm_device.get_driver() {
                 Ok(driver) => driver,
                 Err(err) => {
@@ -1015,10 +1085,11 @@ impl AnvilState<UdevData> {
                 planes.overlay = vec![];
             }
 
-            let drm_output = match device
+            let Some(drm_output) = (match renderer {
+                RendererRef::Multi(mut renderer) => device
                 .drm_output_manager
                 .lock()
-                .initialize_output::<_, OutputRenderElements<UdevRenderer<'_>, WindowRenderElement<UdevRenderer<'_>>>>(
+                .initialize_output::<_, OutputRenderElements<GlMultiRenderer<'_>, WindowRenderElement<GlMultiRenderer<'_>>>>(
                     crtc,
                     drm_mode,
                     &[connector.handle()],
@@ -1026,12 +1097,27 @@ impl AnvilState<UdevData> {
                     Some(planes),
                     &mut renderer,
                     &DrmOutputRenderElements::default(),
-                ) {
-                Ok(drm_output) => drm_output,
-                Err(err) => {
+                )
+                .inspect_err(|err| {
                     warn!("Failed to initialize drm output: {}", err);
-                    return;
-                }
+                }).ok(),
+                RendererRef::Pixman(renderer) => device
+                                .drm_output_manager
+                                .lock()
+                                .initialize_output::<_, OutputRenderElements<PixmanRenderer, WindowRenderElement<PixmanRenderer>>>(
+                                    crtc,
+                                    drm_mode,
+                                    &[connector.handle()],
+                                    &output,
+                                    Some(planes),
+                                    renderer,
+                                    &DrmOutputRenderElements::default(),
+                                )
+                                .inspect_err(|err| {
+                                    warn!("Failed to initialize drm output: {}", err);
+                                }).ok(),
+            }) else {
+                return
             };
 
             let disable_direct_scanout = std::env::var("ANVIL_DISABLE_DIRECT_SCANOUT").is_ok();
@@ -1043,7 +1129,7 @@ impl AnvilState<UdevData> {
                     self.backend_data.primary_gpu,
                     device.render_node,
                     node,
-                    &mut self.backend_data.gpus,
+                    &mut self.backend_data.renderers,
                     compositor.surface(),
                 )
             });
@@ -1057,9 +1143,7 @@ impl AnvilState<UdevData> {
                 drm_output,
                 disable_direct_scanout,
                 #[cfg(feature = "debug")]
-                fps: fps_ticker::Fps::default(),
-                #[cfg(feature = "debug")]
-                fps_element,
+                fps: Fps::default(),
                 dmabuf_feedback,
                 last_presentation_time: None,
                 vblank_throttle_timer: None,
@@ -1096,16 +1180,31 @@ impl AnvilState<UdevData> {
         }
 
         let render_node = device.render_node.unwrap_or(self.backend_data.primary_gpu);
-        let mut renderer = self.backend_data.gpus.single_renderer(&render_node).unwrap();
-        let _ = device.drm_output_manager.lock().try_to_restore_modifiers::<_, OutputRenderElements<
-            UdevRenderer<'_>,
-            WindowRenderElement<UdevRenderer<'_>>,
-        >>(
-            &mut renderer,
-            // FIXME: For a flicker free operation we should return the actual elements for this output..
-            // Instead we just use black to "simulate" a modeset :)
-            &DrmOutputRenderElements::default(),
-        );
+        let renderer = self.backend_data.renderers.single_renderer(&render_node);
+        match renderer {
+            RendererRef::Multi(mut renderer) => {
+                let _ = device.drm_output_manager.lock().try_to_restore_modifiers::<_, OutputRenderElements<
+                    GlMultiRenderer<'_>,
+                    WindowRenderElement<GlMultiRenderer<'_>>,
+                >>(
+                    &mut renderer,
+                    // FIXME: For a flicker free operation we should return the actual elements for this output..
+                    // Instead we just use black to "simulate" a modeset :)
+                    &DrmOutputRenderElements::default(),
+                );
+            }
+            RendererRef::Pixman(renderer) => {
+                let _ = device.drm_output_manager.lock().try_to_restore_modifiers::<_, OutputRenderElements<
+                    PixmanRenderer,
+                    WindowRenderElement<PixmanRenderer>,
+                >>(
+                    renderer,
+                    // FIXME: For a flicker free operation we should return the actual elements for this output..
+                    // Instead we just use black to "simulate" a modeset :)
+                    &DrmOutputRenderElements::default(),
+                );
+            }
+        };
     }
 
     fn device_changed(&mut self, node: DrmNode) {
@@ -1177,8 +1276,10 @@ impl AnvilState<UdevData> {
                 leasing_global.disable_global::<AnvilState<UdevData>>();
             }
 
-            if let Some(render_node) = backend_data.render_node {
-                self.backend_data.gpus.as_mut().remove_node(&render_node);
+            if let Renderers::Gpus(gpus) = &mut self.backend_data.renderers
+                && let Some(render_node) = &backend_data.render_node
+            {
+                gpus.as_mut().remove_node(render_node);
             }
 
             self.handle.remove(backend_data.registration_token);
@@ -1436,15 +1537,14 @@ impl AnvilState<UdevData> {
 
         let primary_gpu = self.backend_data.primary_gpu;
         let render_node = surface.render_node.unwrap_or(primary_gpu);
-        let mut renderer = if primary_gpu == render_node {
-            self.backend_data.gpus.single_renderer(&render_node)
+        let renderer = if primary_gpu == render_node {
+            self.backend_data.renderers.single_renderer(&render_node)
         } else {
             let format = surface.drm_output.format();
             self.backend_data
-                .gpus
+                .renderers
                 .renderer(&primary_gpu, &render_node, format)
-        }
-        .unwrap();
+        };
 
         let pointer_images = &mut self.backend_data.pointer_images;
         let pointer_image = pointer_images
@@ -1469,18 +1569,48 @@ impl AnvilState<UdevData> {
                 buffer
             });
 
-        let result = render_surface(
-            surface,
-            &mut renderer,
-            &self.space,
-            &output,
-            self.pointer.current_location(),
-            &pointer_image,
-            &mut self.backend_data.pointer_element,
-            &self.dnd_icon,
-            &mut self.cursor_status,
-            self.show_window_preview,
-        );
+        let result = match renderer {
+            RendererRef::Multi(mut renderer) => render_surface::<_, GlesTexture>(
+                surface,
+                &mut renderer,
+                &self.space,
+                &output,
+                self.pointer.current_location(),
+                &pointer_image,
+                &mut self.backend_data.pointer_element,
+                &self.dnd_icon,
+                &mut self.cursor_status,
+                self.show_window_preview,
+                #[cfg(feature = "debug")]
+                self.backend_data.fps_texture.clone().map(|texture| {
+                    if let Texture::Multi(texture) = texture {
+                        texture
+                    } else {
+                        panic!("Invalid texture for renderer")
+                    }
+                }),
+            ),
+            RendererRef::Pixman(renderer) => render_surface::<_, PixmanRenderBuffer<'_, '_>>(
+                surface,
+                renderer,
+                &self.space,
+                &output,
+                self.pointer.current_location(),
+                &pointer_image,
+                &mut self.backend_data.pointer_element,
+                &self.dnd_icon,
+                &mut self.cursor_status,
+                self.show_window_preview,
+                #[cfg(feature = "debug")]
+                self.backend_data.fps_texture.clone().map(|texture| {
+                    if let Texture::Pixman(texture) = texture {
+                        texture
+                    } else {
+                        panic!("Invalid texture for renderer")
+                    }
+                }),
+            ),
+        };
         let reschedule = match result {
             Ok((has_rendered, states)) => {
                 let dmabuf_feedback = surface.dmabuf_feedback.clone();
@@ -1550,9 +1680,9 @@ impl AnvilState<UdevData> {
 
 #[allow(clippy::too_many_arguments)]
 #[profiling::function]
-fn render_surface<'a>(
+fn render_surface<'a, R, Target>(
     surface: &'a mut SurfaceData,
-    renderer: &mut UdevRenderer<'a>,
+    renderer: &mut R,
     space: &Space<WindowElement>,
     output: &Output,
     pointer_location: Point<f64, Logical>,
@@ -1561,7 +1691,14 @@ fn render_surface<'a>(
     dnd_icon: &Option<DndIcon>,
     cursor_status: &mut CursorImageStatus,
     show_window_preview: bool,
-) -> Result<(bool, RenderElementStates), SwapBuffersError> {
+    #[cfg(feature = "debug")] fps_texture: Option<R::TextureId>,
+) -> Result<(bool, RenderElementStates), SwapBuffersError>
+where
+    R: Renderer + ImportMem + ImportAll + ExportMem + Bind<Dmabuf> + Offscreen<Target>,
+    <R as RendererSuper>::TextureId: Clone + Send + 'static,
+    <R as RendererSuper>::Error: Send + Sync + 'static,
+    SwapBuffersError: From<<R as RendererSuper>::Error>,
+{
     let output_geometry = space.output_geometry(output).unwrap();
     let scale = Scale::from(output.current_scale().fractional_scale());
 
@@ -1597,7 +1734,7 @@ fn render_surface<'a>(
                 *cursor_status = CursorImageStatus::default_named();
             }
 
-            pointer_element.set_status(cursor_status.clone());
+            pointer_element.set_status((*cursor_status).clone());
         }
 
         custom_elements.extend(
@@ -1618,7 +1755,7 @@ fn render_surface<'a>(
                     .to_physical(scale)
                     .to_i32_round();
                 if icon.surface.alive() {
-                    custom_elements.extend(AsRenderElements::<UdevRenderer<'a>>::render_elements(
+                    custom_elements.extend(AsRenderElements::<R>::render_elements(
                         &SurfaceTree::from_surface(&icon.surface),
                         renderer,
                         dnd_icon_pos,
@@ -1631,11 +1768,11 @@ fn render_surface<'a>(
     }
 
     #[cfg(feature = "debug")]
-    if let Some(element) = surface.fps_element.as_mut() {
-        element.update_fps(surface.fps.avg().round() as u32);
-        surface.fps.tick();
-        custom_elements.push(CustomRenderElements::Fps(element.clone()));
+    if let Some(texture) = fps_texture {
+        custom_elements.push(CustomRenderElements::Fps(surface.fps.render_element(texture)));
     }
+    #[cfg(feature = "debug")]
+    surface.fps.tick();
 
     let (elements, clear_color) =
         output_elements(output, space, custom_elements, renderer, show_window_preview);
@@ -1657,7 +1794,7 @@ fn render_surface<'a>(
         })
         .map_err(|err| match err {
             smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => {
-                SwapBuffersError::from(err)
+                <SwapBuffersError as From<FrameError<std::io::Error, GbmConvertError, GbmError>>>::from(err)
             }
             smithay::backend::drm::compositor::RenderFrameError::RenderFrame(
                 OutputDamageTrackerError::Rendering(err),

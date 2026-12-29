@@ -65,8 +65,6 @@ pub struct X11Data {
     dmabuf_state: DmabufState,
     _dmabuf_global: DmabufGlobal,
     _dmabuf_default_feedback: DmabufFeedback,
-    #[cfg(feature = "debug")]
-    fps: fps_ticker::Fps,
 }
 
 impl DmabufHandler for AnvilState<X11Data> {
@@ -218,7 +216,7 @@ pub fn run_x11() {
         )
         .expect("Unable to upload FPS texture");
     #[cfg(feature = "debug")]
-    let mut fps_element = FpsElement::new(fps_texture);
+    let mut fps = Fps::default();
     let output = Output::new(
         OUTPUT_NAME.to_string(),
         PhysicalProperties {
@@ -244,8 +242,6 @@ pub fn run_x11() {
         dmabuf_state,
         _dmabuf_global: dmabuf_global,
         _dmabuf_default_feedback: dmabuf_default_feedback,
-        #[cfg(feature = "debug")]
-        fps: fps_ticker::Fps::default(),
     };
 
     let mut state = AnvilState::init(display, event_loop.handle(), data, true);
@@ -308,10 +304,6 @@ pub fn run_x11() {
 
             let backend_data = &mut state.backend_data;
             // We need to borrow everything we want to refer to inside the renderer callback otherwise rustc is unhappy.
-            #[cfg(feature = "debug")]
-            let fps = backend_data.fps.avg().round() as u32;
-            #[cfg(feature = "debug")]
-            fps_element.update_fps(fps);
 
             let (mut buffer, age) = backend_data.surface.buffer().expect("gbm device was destroyed");
             let mut fb = match backend_data.renderer.bind(&mut buffer) {
@@ -389,7 +381,7 @@ pub fn run_x11() {
             }
 
             #[cfg(feature = "debug")]
-            elements.push(CustomRenderElements::Fps(fps_element.clone()));
+            elements.push(CustomRenderElements::Fps(fps.render_element(fps_texture.clone())));
 
             let render_res = render_output(
                 &output,
@@ -477,7 +469,7 @@ pub fn run_x11() {
             }
 
             #[cfg(feature = "debug")]
-            state.backend_data.fps.tick();
+            fps.tick();
             window.set_cursor_visible(cursor_visible);
             profiling::finish_frame!();
         }
