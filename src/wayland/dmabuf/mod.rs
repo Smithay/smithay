@@ -1082,7 +1082,7 @@ impl DmabufParamsData {
         if !self.formats.contains_key(&format) {
             params.post_error(
                 zwp_linux_buffer_params_v1::Error::InvalidFormat,
-                format!("Format {format:?}/{:x} is not supported.", format as u32),
+                format!("Format {:x} is not supported.", format as u32),
             );
             return None;
         }
