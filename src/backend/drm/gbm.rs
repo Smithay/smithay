@@ -13,7 +13,6 @@ use tracing::{trace, warn};
 #[cfg(feature = "wayland_frontend")]
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
-#[cfg(feature = "wayland_frontend")]
 use crate::backend::allocator::Buffer;
 use crate::backend::{
     allocator::{
@@ -145,9 +144,9 @@ pub fn framebuffer_from_dmabuf<A: AsFd + 'static>(
     use_opaque: bool,
     allow_legacy: bool,
 ) -> Result<GbmFramebuffer, Error> {
-    let bo: GbmBuffer = dmabuf
-        .import_to(gbm, gbm::BufferObjectFlags::SCANOUT)
-        .map_err(Error::Import)?;
+    let Ok(bo) = dmabuf.import_to(gbm, gbm::BufferObjectFlags::SCANOUT) else {
+        return framebuffer_from_dmabuf_prime(drm, dmabuf, use_opaque);
+    };
 
     // We override the offsets and pitches here cause the imported bo
     // can return the wrong values. bo will only return the correct values
@@ -177,6 +176,127 @@ pub fn framebuffer_from_dmabuf<A: AsFd + 'static>(
     .map(|(fb, format)| GbmFramebuffer {
         fb,
         format,
+        drm: drm.clone(),
+    })
+}
+
+/// Attach a [`framebuffer::Handle`] to a [`Dmabuf`] by importing its file
+/// descriptors directly through PRIME ioctls, without going through libgbm.
+///
+/// Used when libgbm cannot import the buffer with modifiers on the DRM device
+/// (e.g. non-Mesa or virtual DRM drivers exposing a limited GBM backend).
+fn framebuffer_from_dmabuf_prime(
+    drm: &DrmDeviceFd,
+    dmabuf: &Dmabuf,
+    use_opaque: bool,
+) -> Result<GbmFramebuffer, Error> {
+    struct HandleGuard {
+        drm: DrmDeviceFd,
+        handles: Vec<drm::buffer::Handle>,
+    }
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            for handle in &self.handles {
+                let _ = self.drm.close_buffer(*handle);
+            }
+        }
+    }
+
+    struct PrimePlanarBuffer {
+        size: (u32, u32),
+        format: drm_fourcc::DrmFourcc,
+        modifier: Option<DrmModifier>,
+        pitches: [u32; 4],
+        offsets: [u32; 4],
+        handles: [Option<drm::buffer::Handle>; 4],
+    }
+
+    impl PlanarBuffer for PrimePlanarBuffer {
+        fn size(&self) -> (u32, u32) {
+            self.size
+        }
+
+        fn format(&self) -> drm_fourcc::DrmFourcc {
+            self.format
+        }
+
+        fn modifier(&self) -> Option<DrmModifier> {
+            self.modifier
+        }
+
+        fn pitches(&self) -> [u32; 4] {
+            self.pitches
+        }
+
+        fn handles(&self) -> [Option<drm::buffer::Handle>; 4] {
+            self.handles
+        }
+
+        fn offsets(&self) -> [u32; 4] {
+            self.offsets
+        }
+    }
+
+    let mut guard = HandleGuard {
+        drm: drm.clone(),
+        handles: Vec::with_capacity(dmabuf.num_planes() as usize),
+    };
+    let mut handles = [None; 4];
+    for (i, fd) in dmabuf.handles().take(4).enumerate() {
+        let handle = drm.prime_fd_to_buffer(fd).map_err(Error::Import)?;
+        guard.handles.push(handle);
+        handles[i] = Some(handle);
+    }
+
+    let mut pitches = [0u32; 4];
+    for (i, stride) in dmabuf.strides().take(4).enumerate() {
+        pitches[i] = stride;
+    }
+    let mut offsets = [0u32; 4];
+    for (i, offset) in dmabuf.offsets().take(4).enumerate() {
+        offsets[i] = offset;
+    }
+
+    let code = if use_opaque {
+        get_opaque(dmabuf.format().code).unwrap_or(dmabuf.format().code)
+    } else {
+        dmabuf.format().code
+    };
+    let modifier = if dmabuf.has_modifier() && dmabuf.format().modifier != DrmModifier::Invalid {
+        Some(dmabuf.format().modifier)
+    } else {
+        None
+    };
+    let flags = if modifier.is_some() {
+        FbCmd2Flags::MODIFIERS
+    } else {
+        FbCmd2Flags::empty()
+    };
+
+    let planar = PrimePlanarBuffer {
+        size: (dmabuf.width() as u32, dmabuf.height() as u32),
+        format: code,
+        modifier,
+        pitches,
+        offsets,
+        handles,
+    };
+
+    let fb = drm.add_planar_framebuffer(&planar, flags).map_err(|source| {
+        Error::Drm(AccessError {
+            errmsg: "Failed to add framebuffer via PRIME",
+            dev: drm.dev_path(),
+            source,
+        })
+    })?;
+
+    Ok(GbmFramebuffer {
+        fb,
+        format: drm_fourcc::DrmFormat {
+            code,
+            modifier: modifier.unwrap_or(DrmModifier::Invalid),
+        },
         drm: drm.clone(),
     })
 }
