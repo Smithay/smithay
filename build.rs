@@ -67,6 +67,7 @@ fn gl_generate() {
                 "GL_EXT_texture_format_BGRA8888",
                 "GL_EXT_unpack_subimage",
                 "GL_OES_EGL_sync",
+                "GL_OES_texture_half_float",
                 "GL_EXT_disjoint_timer_query",
             ],
         )
