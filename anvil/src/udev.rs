@@ -538,6 +538,7 @@ pub fn run_udev() {
         } else {
             state.space.refresh();
             state.popups.cleanup();
+            state.workspace_manager_state.refresh();
             display_handle.flush_clients().unwrap();
         }
     }
@@ -979,6 +980,11 @@ impl AnvilState<UdevData> {
             output.set_preferred(wl_mode);
             output.change_current_state(Some(wl_mode), None, None, Some(position));
             self.space.map_output(&output, position);
+            self.workspace_manager_state
+                .groups()
+                .next()
+                .unwrap()
+                .output_enter(&output);
 
             output.user_data().insert_if_missing(|| UdevOutputId {
                 crtc,
@@ -1091,6 +1097,11 @@ impl AnvilState<UdevData> {
                 leasing_state.withdraw_connector(connector.handle());
             }
         } else if let Some(surface) = device.surfaces.remove(&crtc) {
+            self.workspace_manager_state
+                .groups()
+                .next()
+                .unwrap()
+                .output_leave(&surface.output);
             self.space.unmap_output(&surface.output);
             self.space.refresh();
         }

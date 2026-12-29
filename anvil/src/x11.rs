@@ -253,6 +253,12 @@ pub fn run_x11() {
         .shm_state
         .update_formats(state.backend_data.renderer.shm_formats());
     state.space.map_output(&output, (0, 0));
+    state
+        .workspace_manager_state
+        .groups()
+        .next()
+        .unwrap()
+        .output_enter(&output);
 
     let output_clone = output.clone();
     event_loop
@@ -488,6 +494,7 @@ pub fn run_x11() {
         } else {
             state.space.refresh();
             state.popups.cleanup();
+            state.workspace_manager_state.refresh();
             display_handle.flush_clients().unwrap();
         }
     }

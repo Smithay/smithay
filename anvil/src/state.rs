@@ -28,16 +28,18 @@ use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
         dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source},
-        keyboard::repeat::KeyRepeat,
-        keyboard::{Keysym, LedState, XkbConfig},
+        keyboard::{Keysym, LedState, XkbConfig, repeat::KeyRepeat},
         pointer::{CursorImageStatus, Focus, PointerHandle},
         tablet::TabletSeatHandler,
     },
     output::Output,
     reexports::{
         calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic},
-        wayland_protocols::xdg::decoration::{
-            self as xdg_decoration, zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+        wayland_protocols::{
+            ext::workspace::v1::server::ext_workspace_handle_v1::{self, WorkspaceCapabilities},
+            xdg::decoration::{
+                self as xdg_decoration, zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+            },
         },
         wayland_server::{
             Client, Display, DisplayHandle, Resource,
@@ -96,6 +98,9 @@ use smithay::{
         text_input::{TextInputActivation, TextInputManagerState},
         viewporter::ViewporterState,
         virtual_keyboard::VirtualKeyboardManagerState,
+        workspace_manager::{
+            self, WorkspaceHandler, WorkspaceManagerState, group::WorkspaceGroup, workspace::Workspace,
+        },
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
@@ -117,6 +122,8 @@ use smithay::{
     wayland::xwayland_shell,
     xwayland::{X11Wm, XWayland, XWaylandEvent},
 };
+
+const DEFAULT_WORKSPACES: &[&str] = &["1", "2", "3", "4", "5"];
 
 #[derive(Debug, Default)]
 pub struct ClientState {
@@ -140,6 +147,7 @@ pub struct AnvilState<BackendData: Backend + 'static> {
 
     // desktop
     pub space: Space<WindowElement>,
+    pub windows: Vec<WindowElement>,
     pub popups: PopupManager,
 
     // smithay state
@@ -167,6 +175,7 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub image_capture_source_state: ImageCaptureSourceState,
     pub output_capture_source_state: OutputCaptureSourceState,
     pub image_copy_capture_state: ImageCopyCaptureState,
+    pub workspace_manager_state: WorkspaceManagerState,
 
     pub dnd_icon: Option<DndIcon>,
 
@@ -665,6 +674,53 @@ impl<BackendData: Backend> ImageCopyCaptureHandler for AnvilState<BackendData> {
     }
 }
 
+impl<BackendData: Backend> WorkspaceHandler for AnvilState<BackendData> {
+    fn workspace_manager_state(&mut self) -> &mut WorkspaceManagerState {
+        &mut self.workspace_manager_state
+    }
+
+    fn commit(
+        &mut self,
+        manager: &smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1,
+    ) {
+        workspace_manager::with_state(manager, |state| {
+            state.requests.iter().for_each(|r| {
+                use workspace_manager::Request;
+                match r {
+                    Request::CreateWorkspace { group, workspace }
+                        if let Some(group) = WorkspaceGroup::from_resource(group) =>
+                    {
+                        let workspace =
+                            Self::new_workspace(&mut self.workspace_manager_state, workspace.to_owned());
+                        workspace.assign(&group);
+                    }
+                    Request::Activate(w) if let Some(workspace) = Workspace::from_resource(w) => {
+                        self.activate_workspace(workspace);
+                    }
+                    Request::Deactivate(_workspace) => {
+                        // We only use the Activate capabilities so client shouldn't send that
+                        // request. Smithay filter out stray requests for us.
+                        unreachable!()
+                    }
+                    Request::Remove(_workspace) => {
+                        // We only use the Activate capabilities so client shouldn't send that
+                        // request. Smithay filter out stray requests for us.
+                        unreachable!()
+                    }
+                    Request::Assign { .. } => {
+                        // We only use the Activate capabilities so client shouldn't send that
+                        // request. Smithay filter out stray requests for us.
+                        unreachable!()
+                    }
+                    _ => {
+                        tracing::warn!("Not handling request {:?}", r);
+                    }
+                }
+            });
+        });
+    }
+}
+
 delegate_dispatch2!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
 
 impl<BackendData: Backend + 'static> AnvilState<BackendData> {
@@ -755,6 +811,14 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let output_capture_source_state = OutputCaptureSourceState::new::<Self>(&dh);
         let image_copy_capture_state = ImageCopyCaptureState::new::<Self>(&dh);
 
+        // Workspace protocol
+        let mut workspace_manager_state = WorkspaceManagerState::new::<Self>(&dh);
+        workspace_manager_state.new_group::<Self>();
+        for name in DEFAULT_WORKSPACES {
+            Self::new_workspace(&mut workspace_manager_state, name.to_string());
+        }
+        workspace_manager_state.workspaces().next().unwrap().activate();
+
         // init input
         let seat_name = backend_data.seat_name();
         let mut seat = seat_state.new_wl_seat(&dh, seat_name.clone());
@@ -779,6 +843,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             running: Arc::new(AtomicBool::new(true)),
             handle: handle.clone(),
             space: Space::default(),
+            windows: Vec::default(),
             popups: PopupManager::default(),
             compositor_state,
             data_device_state,
@@ -802,6 +867,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             image_capture_source_state,
             output_capture_source_state,
             image_copy_capture_state,
+            workspace_manager_state,
             dnd_icon: None,
             suppressed_keys: Vec::new(),
             key_repeat: KeyRepeat::new(handle),
@@ -1122,6 +1188,57 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let dh = self.display_handle.clone();
         for client in clients.into_values() {
             self.client_compositor_state(&client).blocker_cleared(self, &dh);
+        }
+    }
+}
+
+impl<BackendData: Backend + 'static> AnvilState<BackendData> {
+    pub(crate) fn new_workspace(
+        workspace_manager_state: &mut WorkspaceManagerState,
+        name: String,
+    ) -> Workspace {
+        // We only want to support Activate.
+        let builder = Workspace::builder(name).with_capabilities(WorkspaceCapabilities::Activate);
+        workspace_manager_state.new_workspace_with_builder::<Self>(builder)
+    }
+
+    pub(crate) fn active_workspace(&self) -> Option<Workspace> {
+        self.workspace_manager_state
+            .workspaces()
+            .find(|w| w.with_current_state(|s| s.state.contains(ext_workspace_handle_v1::State::Active)))
+            .cloned()
+    }
+
+    pub(crate) fn activate_workspace(&mut self, target_workspace: Workspace) {
+        if let Some(active_workspace) = self.active_workspace().as_ref() {
+            if active_workspace == &target_workspace {
+                return;
+            }
+
+            // unmap window from the active workspace.
+            for window in self
+                .windows
+                .iter()
+                .filter(|w| w.workspace().as_ref() == Some(active_workspace))
+            {
+                window.saved_location().loc = self.space.element_location(window).unwrap_or_default();
+                tracing::warn!("Saved {:?}", window.saved_location());
+                self.space.unmap_elem(window);
+            }
+
+            active_workspace.deactivate();
+        }
+
+        target_workspace.activate();
+
+        // Map window from the new workspace.
+        for window in self
+            .windows
+            .iter()
+            .filter(|w| w.workspace().as_ref() == Some(&target_workspace))
+        {
+            let location = window.saved_location().loc;
+            self.space.map_element(window.clone(), location, false);
         }
     }
 }

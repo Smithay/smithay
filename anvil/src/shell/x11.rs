@@ -62,6 +62,12 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
         window.set_mapped(true).unwrap();
         let window = WindowElement(Window::new_x11_window(window));
+
+        self.windows.push(window.clone());
+        if let Some(workspace) = self.active_workspace() {
+            window.workspace_enter(workspace);
+        }
+
         place_new_window(&mut self.space, self.pointer.current_location(), &window, true);
         let bbox = self.space.element_bbox(&window).unwrap();
         let Some(xsurface) = window.0.x11_surface() else {
@@ -78,13 +84,16 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
     }
 
     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        use smithay::desktop::WindowSurface;
         let maybe = self
             .space
             .elements()
             .find(|e| matches!(e.0.x11_surface(), Some(w) if w == &window))
             .cloned();
         if let Some(elem) = maybe {
-            self.space.unmap_elem(&elem)
+            self.space.unmap_elem(&elem);
+            self.windows
+                .retain(|w| !matches!(w.0.underlying_surface(), WindowSurface::X11(s) if s == &window));
         }
         if !window.is_override_redirect() {
             window.set_mapped(false).unwrap();
