@@ -245,6 +245,12 @@ impl GlesTargetInternal<'_> {
             if let GlesTargetInternal::Surface { surface, .. } = self {
                 egl.make_current_with_surface(surface)?;
                 gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+                // NVIDIA can leave the draw buffer at `GL_NONE` after the context was current
+                // without a surface, which discards everything drawn to this one.
+                // `glDrawBuffers` needs GLES 3.0.
+                if gl.DrawBuffers.is_loaded() {
+                    gl.DrawBuffers(1, &ffi::BACK);
+                }
             } else {
                 egl.make_current()?;
                 match self {
