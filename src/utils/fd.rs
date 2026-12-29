@@ -46,6 +46,13 @@ impl From<OwnedFd> for DeviceFd {
     }
 }
 
+impl From<Arc<OwnedFd>> for DeviceFd {
+    #[inline]
+    fn from(fd: Arc<OwnedFd>) -> Self {
+        DeviceFd(fd)
+    }
+}
+
 impl TryInto<OwnedFd> for DeviceFd {
     type Error = DeviceFd;
 
