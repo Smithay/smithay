@@ -558,6 +558,18 @@ pub struct GlAttributes {
     pub vsync: bool,
 }
 
+impl Default for GlAttributes {
+    fn default() -> Self {
+        // Defaults from the winit backend (the only place they're used).
+        Self {
+            version: (3, 0),
+            profile: None,
+            debug: cfg!(debug_assertions),
+            vsync: false,
+        }
+    }
+}
+
 /// Describes the requested OpenGL context profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlProfile {
