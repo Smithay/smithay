@@ -99,6 +99,8 @@ pub trait OfferData: Send + 'static {
 // because conditional trait bounds are not a thing (yet? rust-lang/rust#115590)
 #[cfg(feature = "xwayland")]
 /// A potential Drag'n'Drop target
+// Rust 1.101 discards the docs of required methods that have attributes on their parameters
+#[allow(missing_docs)]
 pub trait DndFocus<D: SeatHandler>: WaylandFocus + IsAlive + PartialEq {
     /// OfferData implementation returned by this target
     type OfferData<S>: OfferData
@@ -137,6 +139,8 @@ pub trait DndFocus<D: SeatHandler>: WaylandFocus + IsAlive + PartialEq {
 }
 #[cfg(not(feature = "xwayland"))]
 /// A potential Drag'n'Drop target
+// Rust 1.101 discards the docs of required methods that have attributes on their parameters
+#[allow(missing_docs)]
 pub trait DndFocus<D: SeatHandler>: IsAlive + PartialEq {
     /// OfferData implementation returned by this target
     type OfferData<S>: OfferData
