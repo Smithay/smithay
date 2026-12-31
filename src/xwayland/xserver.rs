@@ -452,7 +452,8 @@ impl Instance {
             trace!(?res, "read from XWayland displayfd");
 
             match res {
-                Ok(0) => return Ok(None),
+                // EOF, Xwayland exited before it was ready
+                Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
                 Ok(len) if (buf[..len]).contains(&b'\n') => return Ok(self.x11_socket.take()),
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
                 Err(err) => return Err(err.into()),
@@ -479,7 +480,10 @@ impl ClientData for XWaylandClientData {
             error!("Xwayland disconnected: {}", err);
         }
 
-        let mut child = self.child.lock().unwrap().take().unwrap();
+        // This can be called more than once, if the client is killed repeatedly
+        let Some(mut child) = self.child.lock().unwrap().take() else {
+            return;
+        };
         thread::spawn(move || {
             if let Ok(status) = child.wait() {
                 if !status.success() {
