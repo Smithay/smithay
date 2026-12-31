@@ -171,6 +171,22 @@ where
                 let surface = &self.wl_surface;
                 let shell = &self.wm_base;
 
+                // Reject parent cycles, walking up to the root surface would never end.
+                let mut ancestor = parent_surface.clone();
+                while let Some(parent) = ancestor {
+                    if parent == *surface {
+                        shell.post_error(
+                            xdg_wm_base::Error::InvalidPopupParent,
+                            "A popup cannot be its own ancestor.",
+                        );
+                        return;
+                    }
+                    ancestor = compositor::with_states(&parent, |states| {
+                        let popup = states.data_map.get::<XdgPopupSurfaceData>()?;
+                        popup.lock().unwrap().parent.clone()
+                    });
+                }
+
                 let attributes = XdgPopupSurfaceRoleAttributes {
                     parent: parent_surface,
                     server_pending: Some(PopupState {
