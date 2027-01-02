@@ -318,21 +318,15 @@ where
             })
         {
             let texture = MultiTexture::from_surface(surface, dmabuf.size(), dmabuf.format());
-            let texture_ref = texture.0.clone();
-            let res = import_dmabuf_internal(
+            return import_dmabuf_internal(
                 self.render,
                 self.target.as_mut().map(|target| &mut *target.device),
                 &mut self.other_renderers,
                 &dmabuf,
                 texture,
                 Some(damage),
-            );
-            if res.is_ok() {
-                if let Some(surface) = surface {
-                    surface.data_map.insert_if_missing_threadsafe(|| texture_ref);
-                }
-            }
-            return res;
+            )
+            .inspect(|texture| texture.cache_on_surface(surface));
         }
 
         Err(MultigpuError::DeviceMissing)

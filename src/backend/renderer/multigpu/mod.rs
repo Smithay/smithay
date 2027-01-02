@@ -691,7 +691,7 @@ impl<A: GraphicsApi> GpuManager<A> {
                         texture.size(),
                         mappings.into_iter(),
                     );
-                    surface.data_map.insert_if_missing_threadsafe(|| texture.0);
+                    texture.cache_on_surface(Some(surface));
                 }
 
                 Ok(())
@@ -1752,10 +1752,49 @@ struct MultiTextureInternal {
 unsafe impl Send for MultiTextureInternal {}
 
 #[cfg(feature = "wayland_frontend")]
-pub(crate) fn clear_surface_textures(states: &crate::wayland::compositor::SurfaceData) {
-    if let Some(texture) = states.data_map.get::<Arc<Mutex<MultiTextureInternal>>>() {
-        texture.lock().unwrap().textures.clear();
+struct SurfaceTexture(Mutex<Option<MultiTexture>>);
+
+#[cfg(feature = "wayland_frontend")]
+pub(crate) fn clear_surface_textures(states: &SurfaceData) {
+    if let Some(cache) = states.data_map.get::<SurfaceTexture>() {
+        // Pending frames may still need the texture after the surface is destroyed.
+        let _texture = cache.0.lock().unwrap().take();
     }
+}
+
+#[cfg(all(test, feature = "wayland_frontend"))]
+#[test]
+fn surface_cleanup_preserves_pending_frame_textures() {
+    let surface = SurfaceData {
+        role: None,
+        data_map: Default::default(),
+        cached_state: crate::wayland::compositor::MultiCache::new(),
+    };
+    let size = (64, 64).into();
+    let format = Format {
+        code: Fourcc::Abgr8888,
+        modifier: Modifier::Linear,
+    };
+    let texture = MultiTexture::new(size, format);
+    let context = ContextId::<crate::backend::renderer::test::DummyTexture>::new().erased();
+    let resource = Arc::new(());
+    let weak = Arc::downgrade(&resource);
+    texture
+        .0
+        .lock()
+        .unwrap()
+        .textures
+        .insert(context.clone(), GpuSingleTexture::Direct(Box::new(resource)));
+    texture.cache_on_surface(Some(&surface));
+    drop(texture);
+
+    let pending = MultiTexture::from_surface(Some(&surface), size, format);
+    assert!(pending.0.lock().unwrap().textures.contains_key(&context));
+
+    clear_surface_textures(&surface);
+    assert!(pending.0.lock().unwrap().textures.contains_key(&context));
+    drop(pending);
+    assert!(weak.upgrade().is_none());
 }
 
 type DamageAnyTextureMappings = Vec<(Rectangle<i32, BufferCoords>, Box<dyn Any + 'static>)>;
@@ -1777,29 +1816,29 @@ enum GpuSingleTexture {
 
 impl MultiTexture {
     #[cfg(feature = "wayland_frontend")]
+    fn cache_on_surface(&self, surface: Option<&SurfaceData>) {
+        if let Some(surface) = surface {
+            surface
+                .data_map
+                .insert_if_missing_threadsafe(|| SurfaceTexture(Mutex::new(Some(self.clone()))));
+        }
+    }
+
+    #[cfg(feature = "wayland_frontend")]
     #[profiling::function]
     fn from_surface(
-        surface: Option<&crate::wayland::compositor::SurfaceData>,
+        surface: Option<&SurfaceData>,
         size: Size<i32, BufferCoords>,
         buffer_format: Format,
     ) -> MultiTexture {
-        let internal = surface
-            .and_then(|surface| {
-                surface
-                    .data_map
-                    .get::<Arc<Mutex<MultiTextureInternal>>>()
-                    .cloned()
-            })
-            .unwrap_or_else(|| {
-                Arc::new(Mutex::new(MultiTextureInternal {
-                    textures: HashMap::new(),
-                    size,
-                    format: None,
-                    buffer_format,
-                }))
-            });
+        let Some(texture) = surface
+            .and_then(|surface| surface.data_map.get::<SurfaceTexture>())
+            .and_then(|cache| cache.0.lock().unwrap().clone())
+        else {
+            return Self::new(size, buffer_format);
+        };
         {
-            let mut internal = internal.lock().unwrap();
+            let mut internal = texture.0.lock().unwrap();
             if internal.size != size || internal.buffer_format != buffer_format {
                 internal.textures.clear();
                 internal.format = None;
@@ -1807,7 +1846,7 @@ impl MultiTexture {
                 internal.buffer_format = buffer_format;
             }
         }
-        MultiTexture(internal)
+        texture
     }
 
     fn new(size: Size<i32, BufferCoords>, buffer_format: Format) -> MultiTexture {
@@ -2268,21 +2307,15 @@ where
     ) -> Result<<Self as RendererSuper>::TextureId, <Self as RendererSuper>::Error> {
         let dmabuf = get_dmabuf(buffer).expect("import_dma_buffer without checking buffer type?");
         let texture = MultiTexture::from_surface(surface, dmabuf.size(), dmabuf.format());
-        let texture_ref = texture.0.clone();
-        let res = import_dmabuf_internal(
+        import_dmabuf_internal(
             self.render,
             self.target.as_mut().map(|target| &mut *target.device),
             &mut self.other_renderers,
             dmabuf,
             texture,
             Some(damage),
-        );
-        if res.is_ok() {
-            if let Some(surface) = surface {
-                surface.data_map.insert_if_missing_threadsafe(|| texture_ref);
-            }
-        }
-        res
+        )
+        .inspect(|texture| texture.cache_on_surface(surface))
     }
 }
 
@@ -3759,21 +3792,15 @@ where
     ) -> Result<Self::TextureId, Self::Error> {
         let dmabuf = get_dmabuf(buffer).expect("import_dma_buffer without checking buffer type?");
         let texture = MultiTexture::from_surface(surface, dmabuf.size(), dmabuf.format());
-        let texture_ref = texture.0.clone();
-        let res = import_dmabuf_internal::<R, T>(
+        import_dmabuf_internal::<R, T>(
             unsafe { *self.render },
             self.target.as_mut().map(|x| &mut ***x),
             &mut *self.other_renderers,
             dmabuf,
             texture,
             Some(damage),
-        );
-        if res.is_ok() {
-            if let Some(surface) = surface {
-                surface.data_map.insert_if_missing_threadsafe(|| texture_ref);
-            }
-        }
-        res
+        )
+        .inspect(|texture| texture.cache_on_surface(surface))
     }
 }
 
